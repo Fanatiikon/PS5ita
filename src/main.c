@@ -77,7 +77,7 @@ static int game_count;
 static vita2d_font *font;
 static void *font_data;           // the font file, kept for the other sizes
 static int font_bytes;
-static vita2d_texture *tex_overlay, *tex_outline, *tex_play, *tex_psvita, *tex_search, *tex_settings, *tex_store_bg, *tex_startup;
+static vita2d_texture *tex_overlay, *tex_outline, *tex_play, *tex_psvita, *tex_search, *tex_settings, *tex_startup;
 static vita2d_texture *tex_play_sel;
 static vita2d_texture *tex_ring[ANIM_FRAMES], *tex_shine[ANIM_FRAMES];
 static Sound snd_move, snd_enter, snd_back, snd_tab;
@@ -2468,7 +2468,6 @@ int main(void) {
     tex_search = load_png("app0:assets/ui/search.png");
     tex_settings = load_png("app0:assets/ui/settings.png");
 
-    tex_store_bg = load_png("app0:assets/ui/background_store.png");
     tex_startup = load_png("app0:assets/ui/startupbg.png");
     for (int i = 0; i < ANIM_FRAMES; i++) {
         char path[64];
@@ -3158,13 +3157,15 @@ int main(void) {
             up = 0;
         if (!on_store && bg && bg_mixed && view_count && shown == current) {
             unsigned strength = (unsigned)(fade * (1 - up));
-            if (strength < 255)                         // still fading in
+            if (strength < 255) {                       // still fading in
+                draw_scaled(tex_startup, 0, 0, 960, 544, 255);
                 draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
+            }
             draw_scaled(bg, 0, 0, 960, 544, strength);
         } else {
-            if (on_store)
-                draw_scaled(tex_store_bg, 0, 0, 960, 544, (unsigned)(255 * (1 - up)));
-            else if (bg && view_count && shown == current)
+            // the plain background, for when there is no picture to show over it
+            draw_scaled(tex_startup, 0, 0, 960, 544, 255);
+            if (!on_store && bg && view_count && shown == current)
                 draw_scaled(bg, 0, 0, 960, 544, (unsigned)(fade * (1 - up)));
             draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
         }

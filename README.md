@@ -44,7 +44,7 @@ New versions install from the Vita: **Settings → Check for updates**. Only the
 
 ### Coming from 1.x
 
-Version 2.0 can't be installed by the in-app updater. Close PS5ita, then install the new `PS5ita.vpk` with VitaShell over your old one. Your favorites and settings are kept. If you use Vita Auto Launcher, update it to 1.3.0 too.
+Version 2.0 can't be installed by the in-app updater. Delete the old PS5ita bubble from the home screen, then install the new `PS5ita.vpk` with VitaShell. Your favorites, settings and cover art are kept. (Installing over the old one works too, but the home screen page stays without its new background.) If you use Vita Auto Launcher, update it to 1.3.0 too.
 
 ## Building
 
@@ -80,7 +80,6 @@ Use anything you like, as long as the file names match. The easiest start is to 
 |------|------|------------|
 | `startupbg.png` | 960×544 | Background for the intro, profile screen and menus |
 | `background_overlay.png` | 960×544 | Transparent shading drawn over game backgrounds |
-| `background_store.png` | 960×544 | Background when the Store tile is selected |
 | `cover_store.png` | 400×400 | The Store tile |
 | `cover_library.png` | 400×400 | The Game Library tile |
 | `cover_selected_outline.png` | 203×203 | Frame around the selected tile |
