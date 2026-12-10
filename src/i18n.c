@@ -103,7 +103,7 @@ static const char *const TEXT[][LANG_COUNT] = {
     { "Connect to Wi-Fi first.", "Conéctate al Wi-Fi.", "Conecte-se ao Wi-Fi.", "Erst mit WLAN verbinden.", "Prima connettiti al Wi-Fi.", "Najpierw połącz z Wi-Fi." },
     { "That didn't work. Nothing was changed.", "No funcionó. No se cambió nada.", "Não funcionou. Nada foi alterado.", "Hat nicht geklappt. Nichts geändert.", "Non ha funzionato. Nulla è cambiato.", "Nie udało się. Nic nie zmieniono." },
     { "X: install     O: back", "X: instalar     O: volver", "X: instalar     O: voltar", "X: installieren     O: zurück", "X: installa     O: indietro", "X: instaluj     O: wstecz" },
-    { "X: restart PS5ita", "X: reiniciar PS5ita", "X: reiniciar o PS5ita", "X: PS5ita neu starten", "X: riavvia PS5ita", "X: uruchom PS5ita ponownie" },
+    { "X: close PS5ita", "X: cerrar PS5ita", "X: fechar o PS5ita", "X: PS5ita schließen", "X: chiudi PS5ita", "X: zamknij PS5ita" },
     { "X: try again     O: back", "X: reintentar     O: volver", "X: tentar de novo     O: voltar", "X: nochmal     O: zurück", "X: riprova     O: indietro", "X: ponów     O: wstecz" },
     { "SteamGridDB key", "Clave de SteamGridDB", "Chave do SteamGridDB", "SteamGridDB-Schlüssel", "Chiave SteamGridDB", "Klucz SteamGridDB" },
     { "Needed to download artwork", "Necesaria para descargar imágenes", "Necessária para baixar imagens",

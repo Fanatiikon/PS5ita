@@ -188,6 +188,15 @@ static void log_failure(const char *url, CURLcode rc, const char *why, long code
     sceIoClose(fd);
 }
 
+static volatile int percent;
+static long expected;               // size of the update being downloaded, 0 for anything else
+
+static int progress(void *user, curl_off_t total, curl_off_t now, curl_off_t up_total, curl_off_t up_now) {
+    long long done = (long long)now * 100 / expected;
+    percent = done > 100 ? 100 : (int)done;
+    return 0;
+}
+
 // Returns the HTTP status, or -1 if the server couldn't be reached. The key is only sent to the API.
 static int fetch(CURL *curl, const char *url, int with_key, Buffer *out) {
     out->data = NULL;
@@ -209,7 +218,11 @@ static int fetch(CURL *curl, const char *url, int with_key, Buffer *out) {
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "PS5ita/1.0");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 45L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, expected ? 300L : 45L);
+    if (expected) {
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    }
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, collect);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, out);
@@ -675,20 +688,45 @@ static int genuine(const Buffer *b) {
     return strcmp(hex, latest.sha256) == 0;
 }
 
+static void log_update(const char *step, int result) {
+    SceUID fd = sceIoOpen(FAIL_LOG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    char line[96];
+    snprintf(line, sizeof(line), "update: %s 0x%08X\n", step, (unsigned)result);
+    sceIoWrite(fd, line, strlen(line));
+    sceIoClose(fd);
+}
+
 // Writes the new program next to the old one, then swaps them. The old one is kept as .old.
 static int put_in_place(const Buffer *b) {
+    // A running app's own folder is locked. Letting go of app0: unlocks it; nothing more can
+    // be read from the app's files after this, so PS5ita has to be closed afterwards.
+    int result = sceAppMgrUmount("app0:");
+    if (result < 0)
+        log_update("unlocking the app folder", result);
     SceUID fd = sceIoOpen(PROGRAM ".new", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-    if (fd < 0)
+    if (fd < 0) {
+        log_update("creating the new file", fd);
         return 0;
+    }
     int written = sceIoWrite(fd, b->data, b->size);
-    if (sceIoClose(fd) < 0 || written != (int)b->size) {
+    result = sceIoClose(fd);
+    if (result < 0 || written != (int)b->size) {
+        log_update("writing the new file", written < 0 ? written : result);
         sceIoRemove(PROGRAM ".new");
         return 0;
     }
     sceIoRemove(PROGRAM ".old");
-    if (sceIoRename(PROGRAM, PROGRAM ".old") < 0)
+    result = sceIoRename(PROGRAM, PROGRAM ".old");
+    if (result < 0) {
+        log_update("setting the old version aside", result);
+        sceIoRemove(PROGRAM ".new");
         return 0;
-    if (sceIoRename(PROGRAM ".new", PROGRAM) < 0) {
+    }
+    result = sceIoRename(PROGRAM ".new", PROGRAM);
+    if (result < 0) {
+        log_update("moving the new version in", result);
         sceIoRename(PROGRAM ".old", PROGRAM);          // put things back
         return 0;
     }
@@ -699,8 +737,13 @@ static void install_update(CURL *curl) {
     char url[256];
     snprintf(url, sizeof(url), DOWNLOAD_URL, latest.tag);
     Buffer b;
+    expected = latest.size;
     int code = fetch(curl, url, 0, &b);
-    update_now = code == 200 && genuine(&b) && put_in_place(&b) ? UPDATE_READY : UPDATE_FAILED;
+    expected = 0;
+    int good = code == 200 && genuine(&b);
+    if (code == 200 && !good)
+        log_update("download did not match, size", (int)b.size);
+    update_now = good && put_in_place(&b) ? UPDATE_READY : UPDATE_FAILED;
     free(b.data);
 }
 
@@ -846,8 +889,13 @@ void update_check(void) {
 }
 
 void update_install(void) {
+    percent = 0;
     update_now = UPDATE_INSTALLING;
     enqueue_update(2);
+}
+
+int update_percent(void) {
+    return percent;
 }
 
 int update_state(void) {

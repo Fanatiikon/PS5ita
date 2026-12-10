@@ -1442,7 +1442,7 @@ static void update_input(unsigned pressed, const Touch *t) {
     if (state == UPDATE_AVAILABLE)
         update_install();
     else if (state == UPDATE_READY)
-        sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);       // start the new one
+        sceKernelExitProcess(0);        // the new one runs the next time PS5ita is opened
     else if (state == UPDATE_FAILED || state == UPDATE_OFFLINE)
         update_check();
     else if (state != UPDATE_CHECKING)
@@ -1469,7 +1469,7 @@ static void draw_update(void) {
         keys = "";
     } else if (state == UPDATE_READY) {
         says = "Installed.";
-        keys = "X: restart PS5ita";
+        keys = "X: close PS5ita";
     } else if (state == UPDATE_OFFLINE) {
         says = "Connect to Wi-Fi first.";
         keys = "X: try again     O: back";
@@ -1480,6 +1480,13 @@ static void draw_update(void) {
     wrapped_text(265, 244, 430, WHITE, 21, tr(says));
     if (line[0])
         text(265, 300, GREY, 21, line);
+    if (state == UPDATE_INSTALLING) {
+        int done = update_percent();
+        vita2d_draw_rectangle(265, 292, 430, 10, RGBA8(255, 255, 255, 45));
+        vita2d_draw_rectangle(265, 292, 430 * done / 100, 10, WHITE);
+        snprintf(line, sizeof(line), "%d%%", done);
+        right_text(695, 332, GREY, 18, line);
+    }
     text(265, 372, GREY, 18, tr(keys));
 }
 

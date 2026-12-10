@@ -22,6 +22,7 @@ enum { UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_AVAILABLE, UPDATE_INSTALLING, UPD
 void update_check(void);
 void update_install(void);          // only after UPDATE_AVAILABLE
 int update_state(void);
+int update_percent(void);           // how far the download is, 0 to 100
 const char *update_version(void);   // the version found, e.g. "v1.2.0"
 
 // The SteamGridDB key: whether there is one, and saving one typed in by the user.
