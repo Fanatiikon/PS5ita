@@ -25,27 +25,84 @@ PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon
 
 ## Download
 
-There is no ready-made VPK. PS5ita uses MyShell's pictures, sounds and fonts, which are not ours to hand out, so you build it with your own copy.
+There is no ready-made VPK. The repository holds the code and the shimmer effect, but no other artwork, sounds or fonts: you add whichever ones you like and build it yourself.
 
 ## Building
 
-You need Docker, Python 3 and Git. On Windows, run these in WSL.
+You need Docker and Git. On Windows, run these in WSL.
 
 1. Get the code:
    ```sh
    git clone https://github.com/Fanatiikon/PS5ita.git
    cd PS5ita
    ```
-2. Download `MyShell.vpk` from [MyShell's releases](https://github.com/ALVA-Store/MyShell/releases) (tested with v1.4.0).
-3. Copy the files PS5ita needs out of it:
-   ```sh
-   python3 -I get_assets.py /path/to/MyShell.vpk
-   ```
-4. Build:
+2. Put your artwork in an `assets` folder (see [below](#your-artwork)).
+3. Build:
    ```sh
    sh build.sh
    ```
-5. Copy `out/PS5ita.vpk` to your Vita and install it with VitaShell.
+4. Copy `out/PS5ita.vpk` to your Vita and install it with VitaShell.
+
+## Your artwork
+
+Use anything you like, as long as the file names match. Sizes are in pixels.
+
+**Font**, `assets/fonts/`
+
+| File | What it is |
+|------|------------|
+| `sst_medium.ttf` | The font for all text. Any TrueType font, renamed. |
+
+**Backgrounds and tiles**, `assets/ui/`
+
+| File | Size | What it is |
+|------|------|------------|
+| `startupbg.png` | 960×544 | Background for the intro, profile screen and menus |
+| `background_overlay.png` | 960×544 | Transparent shading drawn over game backgrounds |
+| `background_store.png` | 960×544 | Background when the Store tile is selected |
+| `cover_store.png` | 400×400 | The Store tile |
+| `cover_library.png` | 400×400 | The Game Library tile |
+| `cover_selected_outline.png` | 203×203 | Frame around the selected tile |
+| `Outline_avatar.png` | 188×188 | Ring around your profile picture |
+
+**Buttons and menus**, `assets/ui/`
+
+| File | Size | What it is |
+|------|------|------------|
+| `install_unselected.png` | 276×55 | The PLAY button, and menu buttons |
+| `install_selected.png` | 289×67 | A highlighted menu button |
+| `context_menu_bg.png` | 387×262 | The game options menu |
+| `context_menu_selection.png` | 387×59 | Highlight in that menu |
+| `catpsvita.png` | 135×42 | PS Vita label next to a game's title |
+| `Heart_Unselected.png` | 20×19 | Favorite marker |
+| `search.png`, `settings.png` | 27×27 | Top bar icons |
+| `search_selected.png`, `settings_selected.png` | 50×50 | The same icons, highlighted |
+| `settings_credits.png`, `settings_library.png`, `settings_artwork.png`, `settings_controls.png`, `settings_language.png` | 32×32 | Settings section icons: Profile, Library, Artwork, User experience, Language |
+| `button_x.png`, `button_o.png` | 32×32 | Button hints |
+| `button_power.png` | 54×54 | Power button on the profile screen |
+
+**Sounds**, `assets/audio/`
+
+| File | When it plays |
+|------|---------------|
+| `carousel.wav` | Moving between games |
+| `enter.wav` | Choosing something |
+| `cancel.wav` | Going back |
+| `tab.wav` | Switching tabs |
+
+**Profile pictures**, `assets/avatar/`: any square PNGs, with any names. You can also add more on the Vita, in `ux0:data/PS5ita/avatars/`.
+
+**For downloading cover art**, `assets/certs/cacert.pem`: the certificate bundle from [curl](https://curl.se/docs/caextract.html).
+
+### Shortcut: borrow MyShell's
+
+If you have [MyShell](https://github.com/ALVA-Store/MyShell/releases), this copies everything above out of its VPK, for your own use (needs Python 3, tested with v1.4.0):
+
+```sh
+python3 -I get_assets.py /path/to/MyShell.vpk
+```
+
+That artwork belongs to its owners, so please don't share a VPK built with it.
 
 ## Cover art
 
