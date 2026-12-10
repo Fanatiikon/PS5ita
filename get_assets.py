@@ -5,9 +5,6 @@ import os, sys, zipfile
 WANTED = ['assets/fonts/sst_medium.ttf'] + ['assets/ui/' + n for n in (
     'background_overlay.png', 'cover_selected_outline.png', 'install_unselected.png',
     'catpsvita.png', 'search.png', 'settings.png', 'cover_store.png', 'background_store.png', 'startupbg.png')]
-# The shimmer around the selected game. The official MyShell doesn't have these
-# pictures, and PS5ita simply shows a plain frame without them.
-OPTIONAL = ['assets/ui/%s%02d.png' % (kind, i) for kind in ('ro', 'rs') for i in range(12)]
 WANTED += ['assets/audio/carousel.wav', 'assets/audio/enter.wav']
 WANTED += ['assets/ui/Outline_avatar.png', 'assets/ui/button_power.png']
 WANTED += ['assets/ui/settings_selected.png', 'assets/ui/install_selected.png', 'assets/audio/cancel.wav']
@@ -23,7 +20,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     missing = [name for name in WANTED if name not in have]
     if missing:
         sys.exit("this MyShell.vpk lacks: " + ", ".join(missing))
-    for name in WANTED + [name for name in OPTIONAL if name in have]:
+    for name in WANTED:
         path = os.path.join(here, *name.split('/'))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, 'wb').write(z.read(name))

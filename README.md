@@ -6,7 +6,7 @@ A lightweight PS5-style launcher for PS Vita, made to work with [Vita Auto Launc
 
 ## Features
 
-- A home row of your most recently played games
+- A home row of your most recently played games, with a shimmer around the selected one
 - A Game Library with everything, A to Z
 - Favorites, search and touch screen support
 - A profile with a name and picture, and an optional profile screen

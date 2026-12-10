@@ -27,7 +27,14 @@ vita_create_self(eboot.bin PS5ita UNSAFE)
 file(GLOB UI_FILES RELATIVE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/assets/ui/* ${CMAKE_SOURCE_DIR}/assets/fonts/* ${CMAKE_SOURCE_DIR}/assets/audio/* ${CMAKE_SOURCE_DIR}/assets/avatar/* ${CMAKE_SOURCE_DIR}/assets/certs/*)
 set(ASSET_ARGS "")
 foreach(f ${UI_FILES})
-  list(APPEND ASSET_ARGS FILE ${CMAKE_SOURCE_DIR}/${f} ${f})
+  # the shimmer pictures are our own, from shimmer/ below
+  if(NOT f MATCHES "^assets/ui/r[os][0-9][0-9][.]png$")
+    list(APPEND ASSET_ARGS FILE ${CMAKE_SOURCE_DIR}/${f} ${f})
+  endif()
+endforeach()
+file(GLOB SHIMMER_FILES RELATIVE ${CMAKE_SOURCE_DIR}/shimmer ${CMAKE_SOURCE_DIR}/shimmer/*.png)
+foreach(f ${SHIMMER_FILES})
+  list(APPEND ASSET_ARGS FILE ${CMAKE_SOURCE_DIR}/shimmer/${f} assets/ui/${f})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk FANS00001 eboot.bin
