@@ -1,0 +1,29 @@
+// Downloads covers, backgrounds and logos from SteamGridDB on a background thread.
+// Results go to ART_OWN_DIR in the same file format MyShell uses.
+#pragma once
+
+#define ART_OWN_DIR "ux0:data/PS5ita/art"
+
+// Animated covers are stored as animated/<id>.anim: this header, then `count` RGBA frames.
+#define ANIM_SIZE       190
+#define ANIM_MAX_FRAMES 48
+
+typedef struct {
+    char magic[4];                          // "HSA1"
+    unsigned count;
+    unsigned short delay_ms[ANIM_MAX_FRAMES];
+} AnimHeader;
+
+void artwork_start(void);
+
+// Queue a game. Without `force`, a game that was already searched for is skipped.
+void artwork_request(const char *id, const char *title, int force);
+
+// The same, for the game's animated cover.
+void artwork_request_animated(const char *id, const char *title, int force);
+
+// Returns 1 and fills id_out for each game that has received new pictures.
+int artwork_finished(char id_out[10]);
+
+// A line to show on screen, or NULL when there is nothing to say.
+const char *artwork_status(void);
