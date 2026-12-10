@@ -2,6 +2,10 @@
 
 A lightweight PS5-style launcher for PS Vita, made to work with [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher).
 
+![A game opening and closing on a real PS Vita](docs/demo.webp)
+
+Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon/vita-auto-launcher/releases/download/v1.2.0/PS5ita-showcase.mp4). The artwork shown is not included.
+
 **Inspired by [MyShell](https://github.com/ALVA-Store/MyShell) by ALVA-Store.** All credit for the original design and look goes to them. PS5ita is a separate, smaller app and is not affiliated with ALVA-Store or Sony. PlayStation, PS Vita and PS5 are trademarks of Sony.
 
 ## Features
