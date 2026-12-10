@@ -18,6 +18,7 @@ target_link_libraries(PS5ita
   SceNet_stub SceNetCtl_stub SceSysmem_stub SceKernelModulemgr_stub SceProcessmgr_stub
   SceDisplay_stub SceGxm_stub ScePgf_stub SceCtrl_stub SceCommonDialog_stub SceSysmodule_stub
   ScePromoterUtil_stub SceAudio_stub SceTouch_stub SceAppMgr_stub SceRtc_stub ScePower_stub SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub
+  SceAVConfig_stub SceRegistryMgr_stub
   ${CMAKE_SOURCE_DIR}/lib/libValCover_stub_weak.a
 )
 
@@ -50,7 +51,7 @@ foreach(f ${SHIMMER_FILES})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk PS5ITA001 eboot.bin
-  VERSION "02.01"
+  VERSION "02.10"
   NAME "PS5ita"
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

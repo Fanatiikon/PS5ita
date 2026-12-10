@@ -2,7 +2,7 @@
 #ifndef RELEASE_H
 #define RELEASE_H
 
-#define APP_VERSION "2.0.1"
+#define APP_VERSION "2.1.0"
 
 typedef struct {
     char tag[32];       // e.g. "v1.2.0"
