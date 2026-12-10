@@ -2,7 +2,7 @@
 
 A lightweight PS5-style launcher for PS Vita, made to work with [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher).
 
-![Booting into PS5ita and starting a game on a real PS Vita](docs/demo.webp)
+![Booting into PS5ita and starting a game on a real PS Vita](docs/demo-2.0.webp)
 
 Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon/PS5ita/releases/download/v2.0.0/PS5ita-showcase.mp4). The artwork shown is not included.
 
