@@ -47,6 +47,8 @@ You need Docker and Git. On Windows, run these in WSL.
 
 Use anything you like, as long as the file names match. Sizes are in pixels.
 
+> I personally used MyShell's assets for my own copy, but I don't condone doing so, as its author has not consented. Please use your own artwork, or artwork you have permission to use.
+
 **Font**, `assets/fonts/`
 
 | File | What it is |
@@ -93,16 +95,6 @@ Use anything you like, as long as the file names match. Sizes are in pixels.
 **Profile pictures**, `assets/avatar/`: any square PNGs, with any names. You can also add more on the Vita, in `ux0:data/PS5ita/avatars/`.
 
 **For downloading cover art**, `assets/certs/cacert.pem`: the certificate bundle from [curl](https://curl.se/docs/caextract.html).
-
-### Shortcut: borrow MyShell's
-
-If you have [MyShell](https://github.com/ALVA-Store/MyShell/releases), this copies everything above out of its VPK, for your own use (needs Python 3, tested with v1.4.0):
-
-```sh
-python3 -I get_assets.py /path/to/MyShell.vpk
-```
-
-That artwork belongs to its owners, so please don't share a VPK built with it.
 
 ## Cover art
 

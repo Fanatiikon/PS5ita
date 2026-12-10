@@ -23,7 +23,7 @@ target_link_libraries(PS5ita
 
 vita_create_self(eboot.bin PS5ita UNSAFE)
 
-# Artwork and fonts come from your own copy of MyShell (see get_assets.py); they are not part of this code.
+# Artwork, sounds and fonts are not part of this code: put your own in assets/ (see README.md).
 file(GLOB UI_FILES RELATIVE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/assets/ui/* ${CMAKE_SOURCE_DIR}/assets/fonts/* ${CMAKE_SOURCE_DIR}/assets/audio/* ${CMAKE_SOURCE_DIR}/assets/avatar/* ${CMAKE_SOURCE_DIR}/assets/certs/*)
 set(ASSET_ARGS "")
 foreach(f ${UI_FILES})
