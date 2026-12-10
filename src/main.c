@@ -771,6 +771,8 @@ static float between(float from, float to, float t) {
     return from + (to - from) * t;
 }
 
+static vita2d_texture *bar_avatar;       // your profile picture, shown beside the clock
+
 static void draw_top_bar(float a, int tab) {
     // Normally along the top edge. With the cursor on it, it comes down to the middle,
     // spreads out around the centre of the screen and gets bigger.
@@ -805,19 +807,21 @@ static void draw_top_bar(float a, int tab) {
         top_hit[id].h = 56;
     }
 
-    float bell = between(634.5f, first_icon, z), search = between(684.5f, first_icon + icons, z),
-          gear = between(734.5f, first_icon + 2 * icons, z);
+    float bell = between(584.5f, first_icon, z), search = between(634.5f, first_icon + icons, z),
+          gear = between(684.5f, first_icon + 2 * icons, z);
+    if (bar_avatar)             // fades away as the bar comes down
+        draw_scaled(bar_avatar, 722, 17, 31, 31, (unsigned)(255 * a * (1 - z)));
     if (top_focus == TOP_BELL)
         draw_disc(bell, mid_y, 22 * k, WHITE);
     draw_bell(bell, mid_y, k, faded(top_focus == TOP_BELL ? RGBA8(30, 32, 40, 255) : RGBA8(200, 202, 208, 255), a));
     if (note_count && strcmp(notes[0].time, note_seen) > 0)
         draw_disc(bell + 10 * k, mid_y - 10 * k, 5 * k, faded(RGBA8(235, 70, 70, 255), a));
+    draw_scaled(tex_search, search - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
+    draw_scaled(tex_settings, gear - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
     if (top_focus == TOP_SEARCH)
         draw_scaled(tex_search_sel, search - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
     if (top_focus == TOP_GEAR)
         draw_scaled(tex_gear_sel, gear - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
-    draw_scaled(tex_search, search - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
-    draw_scaled(tex_settings, gear - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
     float at[3] = { bell, search, gear };
     int ids[3] = { TOP_BELL, TOP_SEARCH, TOP_GEAR };
     for (int i = 0; i < 3; i++) {
@@ -949,6 +953,7 @@ static void load_avatar(void) {
     if (!profile.avatar)                            // the plain set's, if the chosen one is gone
         profile.avatar = load_png("app0:assets/avatar/Blue.png");
     round_corners(profile.avatar, 0.5f);
+    bar_avatar = profile.avatar;
 }
 
 // Ours if one has been saved, otherwise MyShell's ("MSP2", a flag, avatar file, name).
@@ -1315,10 +1320,30 @@ static void wrapped_text(int x, int y, int width, unsigned color, int size, cons
     text(x, y, color, size, line);
 }
 
+// A thin white frame with rounded corners, around whatever is selected.
+static void draw_focus_box(float x, float y, float w, float h) {
+    const float r = 10, t = 2;
+    vita2d_draw_rectangle(x + r, y + t, w - 2 * r, h - 2 * t, RGBA8(255, 255, 255, 22));
+    vita2d_draw_rectangle(x + t, y + r, r - t, h - 2 * r, RGBA8(255, 255, 255, 22));
+    vita2d_draw_rectangle(x + w - r, y + r, r - t, h - 2 * r, RGBA8(255, 255, 255, 22));
+    vita2d_draw_rectangle(x + r, y, w - 2 * r, t, WHITE);
+    vita2d_draw_rectangle(x + r, y + h - t, w - 2 * r, t, WHITE);
+    vita2d_draw_rectangle(x, y + r, t, h - 2 * r, WHITE);
+    vita2d_draw_rectangle(x + w - t, y + r, t, h - 2 * r, WHITE);
+    for (int step = 0; step <= 16; step++) {            // the four corners
+        float a = step * 1.5708f / 16;
+        float dx = r - (r - t / 2) * cosf(a), dy = r - (r - t / 2) * sinf(a);
+        vita2d_draw_rectangle(x + dx - t / 2, y + dy - t / 2, t, t, WHITE);
+        vita2d_draw_rectangle(x + w - dx - t / 2, y + dy - t / 2, t, t, WHITE);
+        vita2d_draw_rectangle(x + dx - t / 2, y + h - dy - t / 2, t, t, WHITE);
+        vita2d_draw_rectangle(x + w - dx - t / 2, y + h - dy - t / 2, t, t, WHITE);
+    }
+}
+
 static void settings_row_draw(int i, vita2d_texture *icon, const char *title, const char *sub, const char *value) {
     int y = LIST_Y + i * LIST_ROW;
     if (i == st.row)
-        vita2d_draw_rectangle(72, y + 9, 3, 36, WHITE);
+        draw_focus_box(76, y + 2, 808, LIST_ROW - 3);
     draw_scaled(icon, 93, y + 11, 32, 32, 255);
     text(148, y + 23, WHITE, 20, title);
     text(148, y + 43, GREY, 14, sub);

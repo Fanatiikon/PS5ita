@@ -36,7 +36,7 @@ PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon
 1. Download **`PS5ita.vpk`** from the [latest release](https://github.com/Fanatiikon/PS5ita/releases/latest).
 2. Copy it to your Vita and install it with VitaShell.
 
-It comes with simple artwork and sounds of its own. For cover art, add your [SteamGridDB key](#cover-art).
+It comes with its own PS5-style artwork and sounds. For cover art, add your [SteamGridDB key](#cover-art).
 
 New versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. (The `eboot.bin` on the releases page is what the updater downloads; you don't need it.)
 
@@ -123,6 +123,12 @@ Artwork is downloaded from [SteamGridDB](https://www.steamgriddb.com) with your 
 | Up | Go to the top bar: Favorites, PS Vita, notifications, search, settings |
 | L / R | Favorites / PS Vita |
 | Triangle | Options: favorite, hide, download artwork, delete |
+
+## License and credits
+
+PS5ita is licensed under [GPL-3.0-or-later](LICENSE), with permission to link it against the OpenSSL library.
+
+The interface sounds in `basic/audio` come from [ps5-homebrew-ui](https://github.com/leolobato/ps5-homebrew-ui) by BlackBearReloaded, also GPL-3.0-or-later (converted and made louder). The font is [DejaVu Sans](https://dejavu-fonts.github.io/), under its own [license](basic/fonts/LICENSE-DejaVu.txt).
 
 ## Requirements
 
