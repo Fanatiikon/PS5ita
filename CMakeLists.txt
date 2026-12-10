@@ -50,7 +50,7 @@ foreach(f ${SHIMMER_FILES})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk PS5ITA001 eboot.bin
-  VERSION "02.00"
+  VERSION "02.01"
   NAME "PS5ita"
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

@@ -64,6 +64,15 @@ Only needed if you want your own look or want to change the code. You need Docke
 
 ## Your artwork
 
+**You don't need to build anything to change the look.** Put a file in one of these folders on your Vita, with the same name as one in the tables below, and PS5ita uses it instead of its own:
+
+- Pictures: `ux0:data/PS5ita/ui/`
+- Sounds: `ux0:data/PS5ita/audio/` (WAV, 16-bit stereo, 44.1 kHz)
+
+For example, `ux0:data/PS5ita/ui/startupbg.png` replaces the background. Then close PS5ita completely and open it again. Your files stay when you update or reinstall; delete one to get the original back. Pictures can be at most 1024×1024.
+
+The rest of this section is for building PS5ita with your artwork included.
+
 Use anything you like, as long as the file names match. The easiest start is to copy the `basic` folder to `assets` and replace what you want. Sizes are in pixels.
 
 > I personally used MyShell's assets for my own copy, but I don't condone doing so, as its author has not consented. Please use your own artwork, or artwork you have permission to use.

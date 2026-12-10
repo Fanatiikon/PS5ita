@@ -103,8 +103,25 @@ static void *read_file(const char *path, int *size_out) {
     return data;
 }
 
+// A file of your own in ux0:data/PS5ita/ui or ux0:data/PS5ita/audio is used instead of the
+// built-in one with the same name. Returns 0 for files that can't be replaced.
+static int own_file(const char *path, char *own, size_t room) {
+    if (strncmp(path, "app0:assets/ui/", 15) && strncmp(path, "app0:assets/audio/", 18))
+        return 0;
+    snprintf(own, room, DATA_DIR "/%s", path + strlen("app0:assets/"));
+    return 1;
+}
+
 static Sound load_sound(const char *path) {
+    char own[160];
     int size = 0;
+    if (own_file(path, own, sizeof(own))) {
+        uint8_t *data = read_file(own, &size);
+        Sound s = sound_from_wav(data, size);
+        if (s.samples)
+            return s;
+        free(data);                     // not there, or not a sound we can play
+    }
     uint8_t *data = read_file(path, &size);
     return sound_from_wav(data, size);
 }
@@ -194,7 +211,18 @@ static vita2d_texture *to_texture(const Image *img) {
 }
 
 static vita2d_texture *load_png(const char *path) {
-    vita2d_texture *tex = vita2d_load_PNG_file(path);
+    char own[160];
+    vita2d_texture *tex = NULL;
+    if (own_file(path, own, sizeof(own))) {
+        tex = vita2d_load_PNG_file(own);
+        // something huge would eat the memory that everything else needs
+        if (tex && (vita2d_texture_get_width(tex) > 1024 || vita2d_texture_get_height(tex) > 1024)) {
+            vita2d_free_texture(tex);
+            tex = NULL;
+        }
+    }
+    if (!tex)
+        tex = vita2d_load_PNG_file(path);
     if (tex)
         vita2d_texture_set_filters(tex, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_LINEAR);
     return tex;
@@ -2459,6 +2487,10 @@ int main(void) {
     vita2d_texture_set_alloc_memblock_type(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE);
     vita2d_set_clear_color(RGBA8(10, 13, 26, 255));
 
+    // made ready for your own pictures and sounds, so they are easy to find
+    sceIoMkdir(DATA_DIR, 0777);
+    sceIoMkdir(DATA_DIR "/ui", 0777);
+    sceIoMkdir(DATA_DIR "/audio", 0777);
     font = load_font("app0:assets/fonts/sst_medium.ttf");
     tex_overlay = load_png("app0:assets/ui/background_overlay.png");
     tex_outline = load_png("app0:assets/ui/cover_selected_outline.png");
