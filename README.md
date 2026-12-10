@@ -10,6 +10,9 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 
 ## Features
 
+- **Stays open while you play**, so it is back the moment you leave a game, right where you were
+- Runs at 60 fps
+- Warns you if another app is still open before starting a game, and closes it for you
 - A home row of your most recently played games, with a shimmer around the selected one
 - A Game Library with everything, A to Z
 - Favorites, search and touch screen support
@@ -24,12 +27,11 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 
 ## With Vita Auto Launcher
 
-PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher) installed (version 1.2.0 or newer) you also get:
+PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher) installed (**version 1.3.0 or newer**) you also get:
 
 - PS5ita opening when the Vita boots, and again when you close a game
-- Coming back to exactly where you were
 - A profile screen that appears only after a reboot, if you choose "First boot"
-- With its optional `ValCover.skprx`, a black screen instead of a glimpse of LiveArea when games open and close
+- With its optional `ValCover.skprx`, a black screen instead of a glimpse of LiveArea when games open and close, and a PS5ita logo while the Vita starts (the logo needs the [NoLockScreen](https://github.com/TheOfficialFloW/VitaTweaks) plugin)
 
 ## Download
 
@@ -38,7 +40,11 @@ PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon
 
 It comes with its own PS5-style artwork and sounds. For cover art, add your [SteamGridDB key](#cover-art).
 
-New versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. (The `eboot.bin` on the releases page is what the updater downloads; you don't need it.)
+New versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. (The `eboot2.bin` on the releases page is what the updater downloads; you don't need it.)
+
+### Coming from 1.x
+
+Version 2.0 can't be installed by the in-app updater. Close PS5ita, then install the new `PS5ita.vpk` with VitaShell over your old one. Your favorites and settings are kept. If you use Vita Auto Launcher, update it to 1.3.0 too.
 
 ## Building
 
