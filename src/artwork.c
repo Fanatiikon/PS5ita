@@ -656,7 +656,10 @@ static void download(CURL *curl, const Job *job) {
 // ---------------------------------------------------------------- updates
 
 #define LATEST_URL   "https://api.github.com/repos/Fanatiikon/PS5ita/releases/latest"
-#define DOWNLOAD_URL "https://github.com/Fanatiikon/PS5ita/releases/download/%s/eboot.bin"
+// Not "eboot.bin": versions before 2.0 take that one, and their install can't run this
+// program. They have to install the new VPK instead.
+#define ASSET        "eboot2.bin"
+#define DOWNLOAD_URL "https://github.com/Fanatiikon/PS5ita/releases/download/%s/" ASSET
 #define PROGRAM      "ux0:app/PS5ITA001/eboot.bin"
 
 static Release latest;
@@ -669,7 +672,7 @@ static void check_for_update(CURL *curl) {
         update_now = UPDATE_NONE_PUBLISHED;
     else if (code != 200)
         update_now = UPDATE_FAILED;
-    else if (!release_parse((const char *)b.data, "eboot.bin", &latest))
+    else if (!release_parse((const char *)b.data, ASSET, &latest))
         update_now = UPDATE_NONE_PUBLISHED;
     else
         update_now = release_newer(latest.tag, APP_VERSION) ? UPDATE_AVAILABLE : UPDATE_CURRENT;

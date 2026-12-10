@@ -9,9 +9,9 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -Wall -O3 -std=gnu99")
 # Leave room after the code segment: vita-elf-create appends data there and fails if the next one is too close.
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--section-start=.init_array=0x81800000 -Wl,--wrap=inet_pton")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--section-start=.init_array=0x81800000 -Wl,--wrap=inet_pton,--wrap=sceKernelCreateThread,--wrap=vita2d_start_drawing,--wrap=vita2d_swap_buffers")
 
-add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c)
+add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c src/sysapp.c)
 target_link_libraries(PS5ita
   curl ssl crypto zstd webpdemux webp
   vita2d freetype png jpeg bz2 z m pthread
@@ -21,7 +21,10 @@ target_link_libraries(PS5ita
   ${CMAKE_SOURCE_DIR}/lib/libValCover_stub_weak.a
 )
 
-vita_create_self(eboot.bin PS5ita UNSAFE)
+# These make it a system app, which stays open beside a game, with 74 MB of memory.
+set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
+set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -a 0x2808000000000000")
+vita_create_self(eboot.bin PS5ita UNSAFE ATTRIBUTE 0x0E MEMSIZE 0x12800)
 
 # basic/ holds plain artwork, sounds and a free font. To use your own, put them in assets/
 # (see README.md). -DASSET_DIR=basic builds the plain version even if assets/ exists.
@@ -47,8 +50,11 @@ foreach(f ${SHIMMER_FILES})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk PS5ITA001 eboot.bin
-  VERSION "01.20"
+  VERSION "02.00"
   NAME "PS5ita"
+  FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+  FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+  FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png sce_sys/icon0.png
   ${ASSET_ARGS}
 )

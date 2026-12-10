@@ -18,7 +18,9 @@
 #include "notif.h"
 #include "release.h"
 
-unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;      // downloaded pictures are big before scaling
+// A system app has about 55 MB to spare, for this and for every picture on screen.
+// An animated cover alone takes 7 MB of this.
+unsigned int _newlib_heap_size_user = 28 * 1024 * 1024;
 
 #define SELF_ID      "PS5ITA001"
 #define ART_DIR      "ux0:data/MyShell/cache"
@@ -36,6 +38,7 @@ unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;      // downloaded pictu
 #define FAVORITE_LIST "ux0:data/PS5ita/favorites.txt"              // title IDs, one per line
 #define HIDDEN_LIST   "ux0:data/PS5ita/hidden.txt"                 // left off the home row until played
 #define MAX_GAMES    256
+#define MAX_COVERS   40           // covers kept in memory at once
 #define LIB_TILE     MAX_GAMES    // games[] has one extra slot, for the Game Library tile
 #define STORE_APP    "vitaforge"  // the Store tile opens the installed app with this name
 #define SEL_SIZE     190          // selected tile
@@ -261,9 +264,47 @@ static volatile int art_request;         // counts requests, so one is never ski
 static int art_ready_for = -1;           // result waiting to be picked up
 static Image art_bg, art_logo;
 static int art_has_bg, art_has_logo;
+static int art_bg_mixed;                 // the darkening overlay is already part of art_bg
 static int anim_ready_for = -1;          // an animated cover waiting to be picked up
 static uint8_t *anim_ready;
+// All the timing is in 60ths of a second. Each frame moves things on by however many have
+// passed, so animations take as long as they should even if a frame is late.
+static int ticks = 1;
+
+// How much of the remaining distance to cover, for something that covers "rate" of it per tick.
+static float ease(float rate) {
+    return 1.0f - powf(1.0f - rate, ticks);
+}
+
 static volatile int animations_on = 1;   // the setting
+
+// The background and the darkening overlay on top of it both cover the whole screen, which is
+// slow to draw in a system app. So they are combined here, once, when a background is loaded.
+static int mix_overlay(Image *img) {
+    if (!tex_overlay || img->w != 960 || img->h != 544 || vita2d_texture_get_width(tex_overlay) != 960 ||
+        vita2d_texture_get_height(tex_overlay) != 544)
+        return 0;
+    int stride = vita2d_texture_get_stride(tex_overlay);
+    // reading pictures back from uncached memory is slow, so keep a copy of this one
+    static uint8_t *over;
+    if (!over) {
+        over = malloc(stride * 544);
+        if (!over)
+            return 0;
+        memcpy(over, vita2d_texture_get_datap(tex_overlay), stride * 544);
+    }
+    uint8_t *px = (uint8_t *)img->pixels;
+    for (int y = 0; y < img->h; y++) {
+        const uint8_t *o = over + y * stride;
+        for (int x = 0; x < img->w; x++, px += 4, o += 4) {
+            unsigned a = o[3];
+            for (int c = 0; c < 3; c++)
+                px[c] = (o[c] * a + px[c] * (255 - a) + 127) / 255;
+            px[3] = 255;
+        }
+    }
+    return 1;
+}
 
 static int art_thread(SceSize args, void *argp) {
     int done = 0;
@@ -277,6 +318,7 @@ static int art_thread(SceSize args, void *argp) {
         Image bg, logo;
         int has_bg = load_cached("backgrounds960", games[want].id, &bg);
         int has_logo = load_cached("logos_processed", games[want].id, &logo);
+        int mixed = has_bg && mix_overlay(&bg);
         sceKernelLockMutex(art_lock, 1, NULL);
         if (art_ready_for >= 0) {        // an older result nobody picked up
             if (art_has_bg)
@@ -287,6 +329,7 @@ static int art_thread(SceSize args, void *argp) {
         art_bg = bg;
         art_logo = logo;
         art_has_bg = has_bg;
+        art_bg_mixed = mixed;
         art_has_logo = has_logo;
         art_ready_for = want;
         sceKernelUnlockMutex(art_lock, 1);
@@ -2071,7 +2114,7 @@ static void draw_library(void) {
         target = row;
     if (row > target + 1)
         target = row - 1;
-    lib.scroll += (target - lib.scroll) * 0.3f;
+    lib.scroll += (target - lib.scroll) * ease(0.3f);
     if (fabsf(target - lib.scroll) < 0.01f)
         lib.scroll = target;
 
@@ -2130,20 +2173,45 @@ static int cover_thread(SceSize args, void *argp) {
     return 0;
 }
 
+// Is this cover on screen, or close to it?
+static int cover_wanted(const Game *g, int near) {
+    if (g->is_library)
+        return 1;
+    for (int i = lib.sel - 15; lib.open && i <= lib.sel + 15; i++)
+        if (i >= 0 && i < lib.count && &games[lib.list[i]] == g)
+            return 1;
+    for (int i = near - 6; i <= near + 8; i++)
+        if (i >= 0 && i < view_count && item(i) == g)
+            return 1;
+    return 0;
+}
+
+static void drop_far_covers(int near) {
+    int loaded = 0;
+    for (int i = 0; i < game_count; i++)
+        loaded += games[i].cover != NULL;
+    for (int i = game_count - 1; i >= 0 && loaded > MAX_COVERS; i--) {
+        if (!games[i].cover || cover_wanted(&games[i], near))
+            continue;
+        vita2d_wait_rendering_done();
+        vita2d_free_texture(games[i].cover);
+        games[i].cover = NULL;
+        games[i].cover_tried = 0;
+        loaded--;
+    }
+}
+
 static Game *next_cover(int near) {
-    for (int step = 0; lib.open && step < lib.count * 2; step++) {
+    for (int step = 0; lib.open && step < 31; step++) {
         int i = lib.sel + ((step & 1) ? -(step + 1) / 2 : step / 2);
         if (i >= 0 && i < lib.count && !games[lib.list[i]].cover_tried)
             return &games[lib.list[i]];
     }
     for (int step = 0; step < view_count * 2; step++) {
         int i = near + ((step & 1) ? -(step + 1) / 2 : step / 2);
-        if (i >= 0 && i < view_count && !item(i)->cover_tried)
+        if (i >= 0 && i < view_count && !item(i)->cover_tried && cover_wanted(item(i), near))
             return item(i);
     }
-    for (int i = 0; i < game_count; i++)        // then the ones on the other tab
-        if (!games[i].cover_tried)
-            return &games[i];
     return NULL;
 }
 
@@ -2165,6 +2233,7 @@ static void cover_pump(int near) {
         if (cover_job.tex)
             vita2d_free_texture(cover_job.tex);
         cover_job.state = COVER_IDLE;
+        drop_far_covers(near);
     }
     if (cover_job.state != COVER_IDLE)
         return;
@@ -2230,14 +2299,127 @@ static void open_vita_settings(void) {
     if (fd >= 0)
         sceIoClose(fd);
     sceKernelDelayThread(250000);           // let the sound be heard
-    if (sceAppMgrLaunchAppByUri(0xFFFFF, "settings_dlg:") >= 0)
-        sceKernelExitProcess(0);
-    sceIoRemove(RETURN_NOTE);
+    sceAppMgrLaunchAppByUri(0xFFFFF, "settings_dlg:");
+}
+
+static char away_with[10];      // the game we started, until we are back from it
+
+// Full speed while we are on screen; the normal speeds again before a game takes over.
+static void full_speed(int on) {
+    scePowerSetArmClockFrequency(on ? 444 : 333);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(on ? 222 : 111);
+    scePowerSetGpuXbarClockFrequency(on ? 166 : 111);
+}
+
+// Games have IDs of four letters and five digits (PCSF00438, ULUS10041). Adrenaline is the
+// one homebrew counted with them, as there is a game running inside it.
+static int is_a_game(const char *id) {
+    if (!strcmp(id, "PSPEMUCFW"))
+        return 1;
+    for (int i = 0; i < 9; i++)
+        if (i < 4 ? !(id[i] >= 'A' && id[i] <= 'Z') : !(id[i] >= '0' && id[i] <= '9'))
+            return 0;
+    return 1;
+}
+
+static int is_open(const char *id) {
+    SceUID pid = -1;
+    return sceAppMgrGetIdByName(&pid, id) >= 0;
+}
+
+// The first app, other than us and the one being started, that is still open.
+static const char *open_app(const char *starting, const char **name) {
+    for (int i = 0; i < game_count; i++)
+        if (!games[i].is_store && strcmp(games[i].id, starting) && is_open(games[i].id)) {
+            *name = games[i].title;
+            return games[i].id;
+        }
+    return NULL;
+}
+
+// A line in the middle of the screen, cut short if it is too long for the box.
+static void middle_text(int y, unsigned color, int size, const char *line) {
+    int w = font ? vita2d_font_text_width(font_for(size), size, line) : 0;
+    if (w > 430)
+        w = 430;
+    fitted_text(480 - w / 2, y, color, size, 430, line);
+}
+
+static int ask_to_close(const char *id, const char *name, int game) {
+    // the same picture as on the home screen of the Vita
+    char path[96];
+    snprintf(path, sizeof(path), "ur0:appmeta/%.9s/icon0.png", id);
+    vita2d_texture *icon = load_png(path);
+    if (!icon) {
+        snprintf(path, sizeof(path), "ux0:app/%.9s/sce_sys/icon0.png", id);
+        icon = load_png(path);
+    }
+    if (icon)
+        round_corners(icon, 0.22f);
+    unsigned before = ~0u;              // whatever is held now doesn't count
+    int touched = 1, answer = -1;
+    while (1) {
+        SceCtrlData pad;
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        unsigned pressed = pad.buttons & ~before;
+        before = pad.buttons;
+        Touch t = touch_read();
+        if (t.tap && !touched)
+            pressed |= touch_in(&t, 235, 82, 490, 380) ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+        touched = 0;
+        if (answer < 0 && (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {
+            answer = (pressed & SCE_CTRL_CROSS) != 0;
+            sound_play(answer ? &snd_enter : &snd_back);
+        }
+        // leave once the button is let go, so the screen behind doesn't get it too
+        if (answer >= 0 && !(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {
+            if (icon) {
+                vita2d_wait_rendering_done();
+                vita2d_free_texture(icon);
+            }
+            return answer;
+        }
+
+        vita2d_start_drawing();
+        vita2d_clear_screen();
+        vita2d_draw_rectangle(235, 82, 490, 380, RGBA8(36, 39, 46, 255));
+        if (icon)
+            vita2d_draw_texture_scale(icon, 416, 112, 128.0f / vita2d_texture_get_width(icon),
+                                      128.0f / vita2d_texture_get_height(icon));
+        middle_text(284, WHITE, 25, name);
+        middle_text(322, WHITE, 20, "is still open. Close it to continue?");
+        if (game)
+            middle_text(356, GREY, 17, "Anything you haven't saved in it will be lost.");
+        middle_text(426, GREY, 18, "X: close it     O: cancel");
+        vita2d_end_drawing();
+        vita2d_swap_buffers();
+    }
+}
+
+// Because we stay open, other apps can be left open too, and the Vita would then stop to ask
+// about closing them before starting a game. Ask here instead. Returns 0 to not start it.
+static int close_others(const char *starting) {
+    for (int tries = 0; tries < 4; tries++) {
+        const char *name = NULL;
+        const char *id = open_app(starting, &name);
+        if (!id)
+            return 1;
+        if (!ask_to_close(id, name, is_a_game(id)))
+            return 0;
+        int result = sceAppMgrDestroyAppByName(id);
+        if (result < 0)
+            return 1;                   // couldn't: the Vita will ask instead
+        sceKernelDelayThread(700000);   // let the Vita finish closing it
+    }
+    return 1;
 }
 
 static void launch(int g) {
     char uri[48];
     snprintf(uri, sizeof(uri), "psgm:play?titleid=%s", games[g].id);
+    if (!close_others(games[g].id))
+        return;
     if (!games[g].is_store)
         note_played(games[g].id);
     if (games[g].hidden) {              // played again: back on the home row
@@ -2257,20 +2439,24 @@ static void launch(int g) {
     SceIoStat no_cover;
     if (sceIoGetstat("ux0:data/VitaAutoLauncher/nocover", &no_cover) < 0)
         valCoverShow(5000);
-    // Close ourselves once the game is on its way. Otherwise the Vita asks whether
-    // to close PS5ita first. Asking twice makes sure the request isn't lost as we exit.
-    if (sceAppMgrLaunchAppByUri(0xFFFFF, uri) >= 0) {
-        sceKernelDelayThread(10000);
-        sceAppMgrLaunchAppByUri(0xFFFFF, uri);
-        sceKernelExitProcess(0);
+    // We are a system app: the game starts and we are paused behind it.
+    full_speed(0);
+    int result = sceAppMgrLaunchAppByUri(0xFFFFF, uri);
+    if (result >= 0) {
+        snprintf(away_with, sizeof(away_with), "%.9s", games[g].id);
+    } else {
+        valCoverHide();
+        sceIoRemove(LAUNCHED_NOTE);
     }
-    valCoverHide();
-    sceIoRemove(LAUNCHED_NOTE);
 }
 
 int main(void) {
     sceSysmoduleLoadModule(SCE_SYSMODULE_PGF);
     vita2d_init();
+    vita2d_set_vblank_wait(0);          // done in sysapp.c, after the drawing is complete
+    full_speed(1);
+    // Pictures in uncached memory are drawn about three times faster in a system app.
+    vita2d_texture_set_alloc_memblock_type(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE);
     vita2d_set_clear_color(RGBA8(10, 13, 26, 255));
 
     font = load_font("app0:assets/fonts/sst_medium.ttf");
@@ -2331,17 +2517,11 @@ int main(void) {
     SceUID covers = sceKernelCreateThread("cover_loader", cover_thread, 0x10000100 + 10, 0x40000, 0, 0, NULL);
     sceKernelStartThread(covers, 0, NULL);
 
-    // draw every title once, off screen: each letter is built the first time it is used
-    vita2d_start_drawing();
-    vita2d_clear_screen();
-    for (int i = 0; i < game_count; i++)
-        text(0, 700, WHITE, 30, games[i].title);
-    vita2d_end_drawing();
-
     // start on the first game, with the Store tile to its left
     int selected = view_count > 1 ? 1 : 0, shown = -1;      // shown: whose background is loaded
     float scroll = selected, art_fade = 0;
     vita2d_texture *bg = NULL, *logo = NULL;
+    int bg_mixed = 0;
     unsigned old_buttons = 0;
     int held_frames = 0;
     int intro_t = 0, since_intro = 0;
@@ -2389,8 +2569,51 @@ int main(void) {
     }
     if (view_count)
         request_art(view[selected]);
+    SceUInt64 last_frame = sceKernelGetSystemTimeWide();
 
     while (1) {
+        // The clock jumps when we have been paused: if a game was started, we're back from it.
+        SceUInt64 this_frame = sceKernelGetSystemTimeWide();
+        if (away_with[0] && this_frame - last_frame > 700000) {
+            full_speed(1);
+            int first = game_count && games[0].is_store ? 1 : 0;
+            for (int i = first + 1; i < game_count; i++)
+                if (strcmp(games[i].id, away_with) == 0) {
+                    move_game(i, first);            // last played goes first
+                    break;
+                }
+            lib.open = 0;
+            on_top = 0;
+            build_view(tab);
+            selected = 0;
+            for (int i = 0; i < view_count; i++)
+                if (strcmp(item(i)->id, away_with) == 0)
+                    selected = i;
+            scroll = selected;
+            shown = -1;
+            if (view_count)
+                request_art(view[selected]);
+            away_with[0] = 0;
+            old_buttons = ~0u;                      // buttons still held don't count
+        }
+        SceUInt64 frame_us = this_frame - last_frame;
+        last_frame = this_frame;
+        // The cover lifts by itself when an app starts drawing, but it can't tell when a
+        // system app does. So we lift it, once we have drawn after starting or coming back.
+        static int uncover_in = 3;
+        if (frame_us > 500000)
+            uncover_in = 3;
+        if (uncover_in && --uncover_in == 0)
+            valCoverHide();
+        static SceUInt64 owed;
+        owed += frame_us < 100000 ? frame_us : 100000;
+        ticks = (int)(owed / 16667);
+        owed -= ticks * 16667;
+        if (ticks < 1) {
+            ticks = 1;
+            owed = 0;
+        }
+
         SceCtrlData pad;
         sceCtrlPeekBufferPositive(0, &pad, 1);
         unsigned buttons = pad.buttons;
@@ -2406,7 +2629,8 @@ int main(void) {
         unsigned pressed = buttons & ~old_buttons;
         // holding a direction repeats it
         if (buttons & old_buttons & repeats) {
-            if (++held_frames > 18 && held_frames % 7 == 0)
+            held_frames += ticks;
+            if (held_frames > 18 && held_frames % 7 < ticks)
                 pressed |= buttons & repeats;
         } else {
             held_frames = 0;
@@ -2415,7 +2639,7 @@ int main(void) {
         cover_pump(selected);
         Touch touch = touch_read();
         if (welcome) {
-            welcome_t++;
+            welcome_t += ticks;
             if (touch.tap && touch_in(&touch, 386, 148, 188, 230)) {       // picture or name
                 on_power = 0;
                 pressed |= SCE_CTRL_CROSS;
@@ -2441,7 +2665,7 @@ int main(void) {
                         leaving = 1;
                     }
                 }
-            } else if (++leaving > 20) {
+            } else if ((leaving = leaving + ticks < 21 ? leaving + ticks : 21) > 20) {
                 welcome = 0;
                 sceIoRemove(BOOT_NOTE);
             }
@@ -2678,7 +2902,7 @@ int main(void) {
                 menu_row = 0;
                 sound_play(&snd_enter);
             }
-            if (launch_in && --launch_in == 0) {
+            if (launch_in && (launch_in = launch_in > ticks ? launch_in - ticks : 0) == 0) {
                 save_resume(tab, 1, 0, games[launch_game].id);
                 launch(launch_game);
             }
@@ -2841,12 +3065,12 @@ int main(void) {
             launch_game = view[selected];
             launch_in = 15;               // let the sound be heard first
         }
-        if (launch_in && --launch_in == 0) {
+        if (launch_in && (launch_in = launch_in > ticks ? launch_in - ticks : 0) == 0) {
             save_resume(tab, 0, 0, games[launch_game].id);
             launch(launch_game);
         }
 
-        scroll += (selected - scroll) * 0.25f;
+        scroll += (selected - scroll) * ease(0.25f);
 
         int current = view_count ? view[selected] : -1;
 
@@ -2869,9 +3093,9 @@ int main(void) {
 
         // stay on a game for a moment and its animated cover is fetched
         static int resting_on = -1;
-        rested = current == resting_on ? rested + 1 : 0;
+        rested = current == resting_on ? rested + ticks : 0;
         resting_on = current;
-        if (animations_on && current >= 0 && rested == 90 && !games[current].is_store &&
+        if (animations_on && current >= 0 && rested >= 90 && rested - ticks < 90 && !games[current].is_store &&
             !games[current].anim_asked && !has_animation(games[current].id)) {
             games[current].anim_asked = 1;
             artwork_request_animated(games[current].id, games[current].title, 0);
@@ -2889,6 +3113,7 @@ int main(void) {
                 if (logo)
                     vita2d_free_texture(logo);
                 bg = art_has_bg ? to_texture(&art_bg) : NULL;
+                bg_mixed = art_bg_mixed;
                 logo = art_has_logo ? to_texture(&art_logo) : NULL;
                 shown = current;
                 art_fade = 0;
@@ -2913,13 +3138,13 @@ int main(void) {
             anim_begin(new_anim, current);
         anim_tick();
         if (art_fade < 1.0f)
-            art_fade += 0.08f;
+            art_fade += 0.08f * ticks;
         unsigned fade = (unsigned)(255 * (art_fade > 1.0f ? 1.0f : art_fade));
 
         if (intro_t < INTRO_END)
-            intro_t++;
+            intro_t = intro_t + ticks < INTRO_END ? intro_t + ticks : INTRO_END;
         else
-            since_intro++;
+            since_intro += ticks;
         float bar_in = phase(intro_t, 66, 80);      // top bar and real background
         float info_in = phase(intro_t, 74, 90);     // title, logo, button
 
@@ -2928,14 +3153,21 @@ int main(void) {
         int on_library = view_count && item(selected)->is_library;
         int on_store = view_count && item(selected)->is_store && !on_library;
         static float up;                    // how far the screen has changed over to the top bar
-        up += ((on_top ? 1.0f : 0.0f) - up) * 0.25f;
+        up += ((on_top ? 1.0f : 0.0f) - up) * ease(0.25f);
         if (up < 0.004f)
             up = 0;
-        if (on_store)
-            draw_scaled(tex_store_bg, 0, 0, 960, 544, (unsigned)(255 * (1 - up)));
-        else if (bg && view_count && shown == current)
-            draw_scaled(bg, 0, 0, 960, 544, (unsigned)(fade * (1 - up)));
-        draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
+        if (!on_store && bg && bg_mixed && view_count && shown == current) {
+            unsigned strength = (unsigned)(fade * (1 - up));
+            if (strength < 255)                         // still fading in
+                draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
+            draw_scaled(bg, 0, 0, 960, 544, strength);
+        } else {
+            if (on_store)
+                draw_scaled(tex_store_bg, 0, 0, 960, 544, (unsigned)(255 * (1 - up)));
+            else if (bg && view_count && shown == current)
+                draw_scaled(bg, 0, 0, 960, 544, (unsigned)(fade * (1 - up)));
+            draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
+        }
         if (bar_in < 1)
             draw_scaled(tex_startup, 0, 0, 960, 544, (unsigned)(255 * (1 - bar_in)));
         top_focus = on_top;
