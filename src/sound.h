@@ -6,9 +6,11 @@
 typedef struct {
     const int16_t *samples;   // interleaved left/right
     int frames;
+    int gain;                 // how much to turn it up, in 256ths
 } Sound;
 
 #define VOICES 4
+#define BOOST  (3 * 256)      // sound files tend to be quiet: play them up to three times louder
 #define GRAIN  256
 
 static struct {
@@ -19,7 +21,7 @@ static int next_voice;
 
 // Takes ownership of the file contents.
 static Sound sound_from_wav(const uint8_t *file, int size) {
-    Sound s = { NULL, 0 };
+    Sound s = { NULL, 0, BOOST };
     if (!file || size < 44 || memcmp(file, "RIFF", 4) || memcmp(file + 8, "WAVE", 4))
         return s;
     int at = 12;
@@ -37,6 +39,14 @@ static Sound sound_from_wav(const uint8_t *file, int size) {
             break;
         at += 8 + len + (len & 1);
     }
+    int peak = 0;
+    for (int i = 0; i < s.frames * 2; i++) {
+        int v = abs(s.samples[i]);
+        if (v > peak)
+            peak = v;
+    }
+    if (peak && 30000 * 256 / peak < BOOST)       // but never so much that it distorts
+        s.gain = 30000 * 256 / peak > 256 ? 30000 * 256 / peak : 256;
     return s;
 }
 
@@ -66,7 +76,7 @@ static int sound_thread(SceSize args, void *argp) {
             if (n > GRAIN)
                 n = GRAIN;
             for (int i = 0; i < n * 2; i++)
-                mix[i] += s->samples[pos * 2 + i];
+                mix[i] += s->samples[pos * 2 + i] * s->gain >> 8;
             voices[v].pos = pos + n;
             if (pos + n >= s->frames)
                 voices[v].sound = NULL;

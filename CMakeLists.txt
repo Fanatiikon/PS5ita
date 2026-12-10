@@ -23,13 +23,22 @@ target_link_libraries(PS5ita
 
 vita_create_self(eboot.bin PS5ita UNSAFE)
 
-# Artwork, sounds and fonts are not part of this code: put your own in assets/ (see README.md).
-file(GLOB UI_FILES RELATIVE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/assets/ui/* ${CMAKE_SOURCE_DIR}/assets/fonts/* ${CMAKE_SOURCE_DIR}/assets/audio/* ${CMAKE_SOURCE_DIR}/assets/avatar/* ${CMAKE_SOURCE_DIR}/assets/certs/*)
+# basic/ holds plain artwork, sounds and a free font. To use your own, put them in assets/
+# (see README.md). -DASSET_DIR=basic builds the plain version even if assets/ exists.
+if(NOT ASSET_DIR)
+  if(EXISTS ${CMAKE_SOURCE_DIR}/assets/ui)
+    set(ASSET_DIR assets)
+  else()
+    set(ASSET_DIR basic)
+  endif()
+endif()
+set(A ${CMAKE_SOURCE_DIR}/${ASSET_DIR})
+file(GLOB UI_FILES RELATIVE ${A} ${A}/ui/* ${A}/fonts/* ${A}/audio/* ${A}/avatar/* ${A}/certs/*)
 set(ASSET_ARGS "")
 foreach(f ${UI_FILES})
   # the shimmer pictures are our own, from shimmer/ below
-  if(NOT f MATCHES "^assets/ui/r[os][0-9][0-9][.]png$")
-    list(APPEND ASSET_ARGS FILE ${CMAKE_SOURCE_DIR}/${f} ${f})
+  if(NOT f MATCHES "^ui/r[os][0-9][0-9][.]png$")
+    list(APPEND ASSET_ARGS FILE ${A}/${f} assets/${f})
   endif()
 endforeach()
 file(GLOB SHIMMER_FILES RELATIVE ${CMAKE_SOURCE_DIR}/shimmer ${CMAKE_SOURCE_DIR}/shimmer/*.png)
@@ -38,7 +47,7 @@ foreach(f ${SHIMMER_FILES})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk PS5ITA001 eboot.bin
-  VERSION "01.10"
+  VERSION "01.11"
   NAME "PS5ita"
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png sce_sys/icon0.png
   ${ASSET_ARGS}

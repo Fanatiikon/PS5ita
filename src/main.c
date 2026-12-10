@@ -946,6 +946,8 @@ static void load_avatar(void) {
         snprintf(path, sizeof(path), "%s/%s", places[i], profile.file);
         profile.avatar = load_png(path);
     }
+    if (!profile.avatar)                            // the plain set's, if the chosen one is gone
+        profile.avatar = load_png("app0:assets/avatar/Blue.png");
     round_corners(profile.avatar, 0.5f);
 }
 
@@ -1112,6 +1114,7 @@ static void settings_open(void) {
         tex_sec[SEC_ARTWORK] = load_png("app0:assets/ui/settings_artwork.png");
         tex_sec[SEC_EXPERIENCE] = load_png("app0:assets/ui/settings_controls.png");
         tex_sec[SEC_LANGUAGE] = load_png("app0:assets/ui/settings_language.png");
+        tex_sec[SEC_UPDATE] = load_png("app0:assets/ui/settings_update.png");
         tex_btn_x = load_png("app0:assets/ui/button_x.png");
         tex_btn_o = load_png("app0:assets/ui/button_o.png");
     }
@@ -1388,7 +1391,8 @@ static void draw_settings(void) {
         settings_row_draw(SEC_LANGUAGE, tex_sec[SEC_LANGUAGE], tr("Language"), tr("The language PS5ita uses."),
                           language_name(language));
         settings_row_draw(SEC_VITA, tex_settings, tr("Vita settings"), tr("Wi-Fi, Bluetooth, screen and more"), NULL);
-        settings_row_draw(SEC_UPDATE, tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
+        // an update only replaces the program, so older installs may not have the icon
+        settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
         settings_row_draw(SEC_RESTART, profile.power, tr("Restart"), tr("Reboot your Vita"), NULL);
     } else if (st.section == SEC_PROFILE) {
         settings_row_draw(0, tex_sec[SEC_PROFILE], tr("Name"), tr("Shown on the profile screen"), shown_name());

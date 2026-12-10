@@ -33,20 +33,23 @@ PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon
 
 ## Download
 
-There is no ready-made VPK yet. The repository holds the code and the shimmer effect, but no other artwork, sounds or fonts: you add whichever ones you like and build it yourself, once.
+1. Download **`PS5ita.vpk`** from the [latest release](https://github.com/Fanatiikon/PS5ita/releases/latest).
+2. Copy it to your Vita and install it with VitaShell.
 
-After that, new versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. The `eboot.bin` on the [releases page](https://github.com/Fanatiikon/PS5ita/releases) is what the updater downloads; it is not an installer.
+It comes with simple artwork and sounds of its own. For cover art, add your [SteamGridDB key](#cover-art).
+
+New versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. (The `eboot.bin` on the releases page is what the updater downloads; you don't need it.)
 
 ## Building
 
-You need Docker and Git. On Windows, run these in WSL.
+Only needed if you want your own look or want to change the code. You need Docker and Git. On Windows, run these in WSL.
 
 1. Get the code:
    ```sh
    git clone https://github.com/Fanatiikon/PS5ita.git
    cd PS5ita
    ```
-2. Put your artwork in an `assets` folder (see [below](#your-artwork)).
+2. Optional: put your own artwork in an `assets` folder (see [below](#your-artwork)). Without it, the plain set in `basic` is used.
 3. Build:
    ```sh
    sh build.sh
@@ -55,7 +58,7 @@ You need Docker and Git. On Windows, run these in WSL.
 
 ## Your artwork
 
-Use anything you like, as long as the file names match. Sizes are in pixels.
+Use anything you like, as long as the file names match. The easiest start is to copy the `basic` folder to `assets` and replace what you want. Sizes are in pixels.
 
 > I personally used MyShell's assets for my own copy, but I don't condone doing so, as its author has not consented. Please use your own artwork, or artwork you have permission to use.
 
@@ -90,6 +93,7 @@ Use anything you like, as long as the file names match. Sizes are in pixels.
 | `search.png`, `settings.png` | 27×27 | Top bar icons |
 | `search_selected.png`, `settings_selected.png` | 50×50 | The same icons, highlighted |
 | `settings_credits.png`, `settings_library.png`, `settings_artwork.png`, `settings_controls.png`, `settings_language.png` | 32×32 | Settings section icons: Profile, Library, Artwork, User experience, Language |
+| `settings_update.png` | 32×32 | Check for updates icon |
 | `button_x.png`, `button_o.png` | 32×32 | Button hints |
 | `button_power.png` | 54×54 | Power button on the profile screen |
 
