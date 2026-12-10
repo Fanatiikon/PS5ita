@@ -1,6 +1,10 @@
 #include <vitasdk.h>
 #include <sys/socket.h>
 #include <curl/curl.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/sha.h>
+#include <openssl/ssl.h>
 #include <png.h>
 #include <jpeglib.h>
 #include <webp/demux.h>
@@ -11,8 +15,10 @@
 
 #include "artwork.h"
 #include "i18n.h"
+#include "release.h"
 
 #define KEY_FILE     "ux0:data/MyShell/config/steamgriddb.key"     // saved there by MyShell
+#define OWN_KEY      "ux0:data/PS5ita/steamgriddb.key"             // typed into PS5ita
 #define CA_FILE      "app0:assets/certs/cacert.pem"
 #define API          "https://www.steamgriddb.com/api/v2"
 #define QUEUE_SIZE   256
@@ -24,6 +30,7 @@ typedef struct {
     char title[96];
     int force;
     int animated;
+    int update;       // 0: artwork, 1: look for a new PS5ita, 2: install it
 } Job;
 
 static Job queue[QUEUE_SIZE];
@@ -88,6 +95,99 @@ static size_t collect(char *chunk, size_t size, size_t n, void *user) {
 
 static char api_key[80];
 
+// The list of certificate authorities, read into memory once. The secure connection library
+// cannot be relied on to open an "app0:" path by itself (curl error 77).
+static struct curl_blob *certificates(void) {
+    static struct curl_blob ca;
+    if (ca.data)
+        return &ca;
+    SceUID fd = sceIoOpen(CA_FILE, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return NULL;
+    int size = sceIoLseek32(fd, 0, SCE_SEEK_END);
+    sceIoLseek32(fd, 0, SCE_SEEK_SET);
+    void *data = size > 0 ? malloc(size) : NULL;
+    if (data && sceIoRead(fd, data, size) == size) {
+        ca.data = data;
+        ca.len = size;
+        ca.flags = CURL_BLOB_NOCOPY;
+    } else {
+        free(data);
+    }
+    sceIoClose(fd);
+    return ca.data ? &ca : NULL;
+}
+
+// Why a download failed, for working out what is wrong. The key is never written.
+#define FAIL_LOG "ux0:data/PS5ita/artwork.log"
+
+// Each certificate held in memory takes up a system lock, and the Vita runs out of those long
+// before the whole list is loaded (curl then fails with error 77, or "out of memory"). So only
+// the authorities behind SteamGridDB and GitHub are loaded, with a few spares in case they change.
+static const char *const AUTHORITIES[] = { "GTS Root", "GlobalSign", "ISRG Root", "USERTrust", "Sectigo",
+                                           "DigiCert Global", "SSL.com", "Amazon Root" };
+
+static char certificate_trouble[200];    // why it didn't work, for the log
+
+static int wanted(X509 *cert) {
+    char name[256] = "";
+    X509_NAME_oneline(X509_get_subject_name(cert), name, sizeof(name));
+    for (unsigned i = 0; i < sizeof(AUTHORITIES) / sizeof(AUTHORITIES[0]); i++)
+        if (strstr(name, AUTHORITIES[i]))
+            return 1;
+    return 0;
+}
+
+static CURLcode add_certificates(CURL *curl, void *ssl_context, void *user) {
+    struct curl_blob *ca = certificates();
+    X509_STORE *store = SSL_CTX_get_cert_store((SSL_CTX *)ssl_context);
+    BIO *bio = ca ? BIO_new_mem_buf(ca->data, (int)ca->len) : NULL;
+    int read = 0, added = 0;
+    X509 *cert;
+    ERR_clear_error();
+    while (bio && store && (cert = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+        read++;
+        if (wanted(cert) && X509_STORE_add_cert(store, cert))
+            added++;
+        X509_free(cert);
+    }
+    unsigned long error = ERR_peek_last_error();
+    ERR_clear_error();                      // reaching the end of the file counts as one
+    BIO_free(bio);
+    if (added)
+        return CURLE_OK;
+    char text[128] = "";
+    if (error)
+        ERR_error_string_n(error, text, sizeof(text));
+    snprintf(certificate_trouble, sizeof(certificate_trouble), "file %d, store %d, read %d, added 0 %s",
+             ca != NULL, store != NULL, read, text);
+    return CURLE_SSL_CACERT_BADFILE;
+}
+
+static void log_failure(const char *url, CURLcode rc, const char *why, long code) {
+    SceUID fd = sceIoOpen(FAIL_LOG, SCE_O_WRONLY | SCE_O_CREAT, 0666);
+    if (fd < 0)
+        return;
+    if (sceIoLseek32(fd, 0, SCE_SEEK_END) > 16384) {       // start over rather than grow for ever
+        sceIoClose(fd);
+        fd = sceIoOpen(FAIL_LOG, SCE_O_WRONLY | SCE_O_TRUNC, 0666);
+        if (fd < 0)
+            return;
+    }
+    SceDateTime now;
+    sceRtcGetCurrentClockLocalTime(&now);
+    char line[700];
+    snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d  curl %d (%s) %s  http %ld  %.300s\n",
+             now.year, now.month, now.day, now.hour, now.minute, (int)rc, curl_easy_strerror(rc), why, code, url);
+    sceIoWrite(fd, line, strlen(line));
+    if (certificate_trouble[0]) {
+        sceIoWrite(fd, certificate_trouble, strlen(certificate_trouble));
+        sceIoWrite(fd, "\n", 1);
+        certificate_trouble[0] = 0;
+    }
+    sceIoClose(fd);
+}
+
 // Returns the HTTP status, or -1 if the server couldn't be reached. The key is only sent to the API.
 static int fetch(CURL *curl, const char *url, int with_key, Buffer *out) {
     out->data = NULL;
@@ -103,7 +203,9 @@ static int fetch(CURL *curl, const char *url, int with_key, Buffer *out) {
     curl_easy_reset(curl);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_CAINFO, CA_FILE);
+    curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
+    curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+    curl_easy_setopt(curl, CURLOPT_SSL_CTX_FUNCTION, add_certificates);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "PS5ita/1.0");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -117,6 +219,8 @@ static int fetch(CURL *curl, const char *url, int with_key, Buffer *out) {
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_slist_free_all(headers);
+    if (rc != CURLE_OK || code != 200)
+        log_failure(url, rc, why, code);
     if (rc != CURLE_OK || !out->data) {
         free(out->data);
         out->data = NULL;
@@ -536,10 +640,91 @@ static void download(CURL *curl, const Job *job) {
     sceKernelUnlockMutex(lock, 1);
 }
 
+// ---------------------------------------------------------------- updates
+
+#define LATEST_URL   "https://api.github.com/repos/Fanatiikon/PS5ita/releases/latest"
+#define DOWNLOAD_URL "https://github.com/Fanatiikon/PS5ita/releases/download/%s/eboot.bin"
+#define PROGRAM      "ux0:app/PS5ITA001/eboot.bin"
+
+static Release latest;
+static volatile int update_now = UPDATE_CHECKING;
+
+static void check_for_update(CURL *curl) {
+    Buffer b;
+    int code = fetch(curl, LATEST_URL, 0, &b);
+    if (code == 404)
+        update_now = UPDATE_NONE_PUBLISHED;
+    else if (code != 200)
+        update_now = UPDATE_FAILED;
+    else if (!release_parse((const char *)b.data, "eboot.bin", &latest))
+        update_now = UPDATE_NONE_PUBLISHED;
+    else
+        update_now = release_newer(latest.tag, APP_VERSION) ? UPDATE_AVAILABLE : UPDATE_CURRENT;
+    free(b.data);
+}
+
+// The download must be exactly the file GitHub described, and a Vita program.
+static int genuine(const Buffer *b) {
+    if (!b->data || b->size != (size_t)latest.size || b->size < 4 || memcmp(b->data, "SCE", 4) != 0)
+        return 0;
+    unsigned char sum[SHA256_DIGEST_LENGTH];
+    char hex[2 * SHA256_DIGEST_LENGTH + 1];
+    SHA256(b->data, b->size, sum);
+    for (int i = 0; i < SHA256_DIGEST_LENGTH; i++)
+        snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+    return strcmp(hex, latest.sha256) == 0;
+}
+
+// Writes the new program next to the old one, then swaps them. The old one is kept as .old.
+static int put_in_place(const Buffer *b) {
+    SceUID fd = sceIoOpen(PROGRAM ".new", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0)
+        return 0;
+    int written = sceIoWrite(fd, b->data, b->size);
+    if (sceIoClose(fd) < 0 || written != (int)b->size) {
+        sceIoRemove(PROGRAM ".new");
+        return 0;
+    }
+    sceIoRemove(PROGRAM ".old");
+    if (sceIoRename(PROGRAM, PROGRAM ".old") < 0)
+        return 0;
+    if (sceIoRename(PROGRAM ".new", PROGRAM) < 0) {
+        sceIoRename(PROGRAM ".old", PROGRAM);          // put things back
+        return 0;
+    }
+    return 1;
+}
+
+static void install_update(CURL *curl) {
+    char url[256];
+    snprintf(url, sizeof(url), DOWNLOAD_URL, latest.tag);
+    Buffer b;
+    int code = fetch(curl, url, 0, &b);
+    update_now = code == 200 && genuine(&b) && put_in_place(&b) ? UPDATE_READY : UPDATE_FAILED;
+    free(b.data);
+}
+
 // ---------------------------------------------------------------- thread
 
+int artwork_has_key(void) {
+    SceIoStat st;
+    return sceIoGetstat(OWN_KEY, &st) >= 0 || sceIoGetstat(KEY_FILE, &st) >= 0;
+}
+
+void artwork_set_key(const char *key) {
+    sceIoMkdir("ux0:data/PS5ita", 0777);
+    SceUID fd = sceIoOpen(OWN_KEY, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    sceIoWrite(fd, key, strlen(key));
+    sceIoClose(fd);
+}
+
+// One typed into PS5ita wins; otherwise MyShell's, if it is there.
 static int read_key(void) {
-    SceUID fd = sceIoOpen(KEY_FILE, SCE_O_RDONLY, 0);
+    SceUID fd = sceIoOpen(OWN_KEY, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        fd = sceIoOpen(KEY_FILE, SCE_O_RDONLY, 0);
     if (fd < 0)
         return 0;
     int n = sceIoRead(fd, api_key, sizeof(api_key) - 1);
@@ -556,8 +741,23 @@ static int online(void) {
     return sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
 }
 
-static int artwork_thread(SceSize args, void *argp) {
+// The network is only set up once something needs it.
+static CURL *network(CURL *curl) {
     static char net_memory[1024 * 1024];
+    static int started;
+    if (curl)
+        return curl;
+    if (!started++) {
+        sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
+        SceNetInitParam param = { net_memory, sizeof(net_memory), 0 };
+        sceNetInit(&param);
+        sceNetCtlInit();
+        curl_global_init(CURL_GLOBAL_DEFAULT);
+    }
+    return curl_easy_init();
+}
+
+static int artwork_thread(SceSize args, void *argp) {
     CURL *curl = NULL;
     while (1) {
         sceKernelWaitSema(wake, 1, NULL);
@@ -566,6 +766,17 @@ static int artwork_thread(SceSize args, void *argp) {
         queue_head++;
         sceKernelUnlockMutex(lock, 1);
 
+        if (job.update) {
+            if (!(curl = network(curl)))
+                update_now = UPDATE_FAILED;
+            else if (!online())
+                update_now = UPDATE_OFFLINE;
+            else if (job.update == 1)
+                check_for_update(curl);
+            else
+                install_update(curl);
+            continue;
+        }
         if (!job.force) {
             char path[96];
             SceIoStat st;
@@ -575,19 +786,11 @@ static int artwork_thread(SceSize args, void *argp) {
         }
         if (!read_key()) {
             if (job.force)
-                say(8, "%s", tr("No SteamGridDB key. Add one in MyShell first."));
+                say(8, "%s", tr("No SteamGridDB key. Add one in Settings, Artwork."));
             continue;
         }
-        if (!curl) {                    // the network is only set up once something needs it
-            sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
-            SceNetInitParam param = { net_memory, sizeof(net_memory), 0 };
-            sceNetInit(&param);
-            sceNetCtlInit();
-            curl_global_init(CURL_GLOBAL_DEFAULT);
-            curl = curl_easy_init();
-            if (!curl)
-                continue;
-        }
+        if (!(curl = network(curl)))
+            continue;
         if (!online()) {
             if (job.force)
                 say(5, "%s", tr("Connect to Wi-Fi to get artwork"));
@@ -616,10 +819,43 @@ static void enqueue(const char *id, const char *title, int force, int animated) 
         snprintf(job->title, sizeof(job->title), "%s", title);
         job->force = force;
         job->animated = animated;
+        job->update = 0;
         queue_tail++;
         sceKernelSignalSema(wake, 1);
     }
     sceKernelUnlockMutex(lock, 1);
+}
+
+static void enqueue_update(int what) {
+    sceKernelLockMutex(lock, 1, NULL);
+    if (queue_tail - queue_head < QUEUE_SIZE) {
+        Job *job = &queue[queue_tail % QUEUE_SIZE];
+        memset(job, 0, sizeof(*job));
+        job->update = what;
+        queue_tail++;
+        sceKernelSignalSema(wake, 1);
+    } else {
+        update_now = UPDATE_FAILED;
+    }
+    sceKernelUnlockMutex(lock, 1);
+}
+
+void update_check(void) {
+    update_now = UPDATE_CHECKING;
+    enqueue_update(1);
+}
+
+void update_install(void) {
+    update_now = UPDATE_INSTALLING;
+    enqueue_update(2);
+}
+
+int update_state(void) {
+    return update_now;
+}
+
+const char *update_version(void) {
+    return latest.tag;
 }
 
 void artwork_request(const char *id, const char *title, int force) {

@@ -13,6 +13,10 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 - A home row of your most recently played games, with a shimmer around the selected one
 - A Game Library with everything, A to Z
 - Favorites, search and touch screen support
+- A PS5-style top bar: press Up and it comes down to the middle
+- A notification center showing your Vita's own notifications
+- Hide apps from the home row until you play them again, or delete them
+- Updates itself from this page: **Settings → Check for updates**
 - A profile with a name and picture, and an optional profile screen
 - Cover art, backgrounds and animated covers from SteamGridDB
 - Shortcuts to Vita Settings, restart and the [VitaForge](https://www.gamebrew.org/wiki/VitaForge) store
@@ -29,7 +33,9 @@ PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon
 
 ## Download
 
-There is no ready-made VPK. The repository holds the code and the shimmer effect, but no other artwork, sounds or fonts: you add whichever ones you like and build it yourself.
+There is no ready-made VPK yet. The repository holds the code and the shimmer effect, but no other artwork, sounds or fonts: you add whichever ones you like and build it yourself, once.
+
+After that, new versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. The `eboot.bin` on the [releases page](https://github.com/Fanatiikon/PS5ita/releases) is what the updater downloads; it is not an installer.
 
 ## Building
 
@@ -76,7 +82,7 @@ Use anything you like, as long as the file names match. Sizes are in pixels.
 | File | Size | What it is |
 |------|------|------------|
 | `install_unselected.png` | 276×55 | The PLAY button, and menu buttons |
-| `install_selected.png` | 289×67 | A highlighted menu button |
+| `install_selected.png` | 289×67 | A highlighted menu button, and PLAY when selected |
 | `context_menu_bg.png` | 387×262 | The game options menu |
 | `context_menu_selection.png` | 387×59 | Highlight in that menu |
 | `catpsvita.png` | 135×42 | PS Vita label next to a game's title |
@@ -102,7 +108,17 @@ Use anything you like, as long as the file names match. Sizes are in pixels.
 
 ## Cover art
 
-Artwork is downloaded from [SteamGridDB](https://www.steamgriddb.com) with your own free [API key](https://www.steamgriddb.com/profile/preferences/api). PS5ita reads it from `ux0:data/MyShell/config/steamgriddb.key`, where MyShell saves it. If you don't use MyShell, put your key in that file yourself. Keep your key private.
+Artwork is downloaded from [SteamGridDB](https://www.steamgriddb.com) with your own free [API key](https://www.steamgriddb.com/profile/preferences/api). Type it in under **Settings → Artwork → SteamGridDB key**. If you use MyShell, PS5ita also finds the key saved there. Keep your key private.
+
+## Controls
+
+| Button | On the home screen |
+|--------|--------------------|
+| Left / Right | Move between games |
+| Down | Select the PLAY button |
+| Up | Go to the top bar: Favorites, PS Vita, notifications, search, settings |
+| L / R | Favorites / PS Vita |
+| Triangle | Options: favorite, hide, download artwork, delete |
 
 ## Requirements
 

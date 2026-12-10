@@ -16,6 +16,18 @@ typedef struct {
 
 void artwork_start(void);
 
+// Updating PS5ita from its releases on GitHub. Both calls return at once; watch update_state().
+enum { UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_AVAILABLE, UPDATE_INSTALLING, UPDATE_READY,
+       UPDATE_NONE_PUBLISHED, UPDATE_OFFLINE, UPDATE_FAILED };
+void update_check(void);
+void update_install(void);          // only after UPDATE_AVAILABLE
+int update_state(void);
+const char *update_version(void);   // the version found, e.g. "v1.2.0"
+
+// The SteamGridDB key: whether there is one, and saving one typed in by the user.
+int artwork_has_key(void);
+void artwork_set_key(const char *key);
+
 // Queue a game. Without `force`, a game that was already searched for is skipped.
 void artwork_request(const char *id, const char *title, int force);
 

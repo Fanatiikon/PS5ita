@@ -1,6 +1,8 @@
 // PS5ita, stage 1: a MyShell-style home screen. Row of games, background art and logo,
 // title, clock, battery, and launching. Reads the artwork MyShell has already downloaded.
 #include <vitasdk.h>
+#include <psp2/promoterutil.h>
+#include <psp2/sysmodule.h>
 #include <vita2d.h>
 #include <malloc.h>
 #include <math.h>
@@ -13,10 +15,12 @@
 #include "touch.h"
 #include "artwork.h"
 #include "i18n.h"
+#include "notif.h"
+#include "release.h"
 
 unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;      // downloaded pictures are big before scaling
 
-#define SELF_ID      "FANS00001"
+#define SELF_ID      "PS5ITA001"
 #define ART_DIR      "ux0:data/MyShell/cache"
 #define BOOT_NOTE    "ux0:data/VitaAutoLauncher/boot/" SELF_ID   // left by Vita Auto Launcher when the Vita starts
 #define RETURN_NOTE  "ux0:data/VitaAutoLauncher/return"          // asks it to bring us back
@@ -30,6 +34,7 @@ unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;      // downloaded pictu
 #define MYSHELL_RECENT "ux0:data/MyShell/config/recent_played.db"     // used until we have our own
 #define MAX_RECENT   64
 #define FAVORITE_LIST "ux0:data/PS5ita/favorites.txt"              // title IDs, one per line
+#define HIDDEN_LIST   "ux0:data/PS5ita/hidden.txt"                 // left off the home row until played
 #define MAX_GAMES    256
 #define LIB_TILE     MAX_GAMES    // games[] has one extra slot, for the Game Library tile
 #define STORE_APP    "vitaforge"  // the Store tile opens the installed app with this name
@@ -59,13 +64,18 @@ typedef struct {
     int favorite;
     int anim_asked;          // its animated cover has been asked for since we started
     int is_library;          // the Game Library tile (it is also marked is_store: not a game)
+    int deleted;             // removed from the Vita since we started: not shown any more
+    int hidden;              // not on the home row until it is played again
 } Game;
 
 static Game games[MAX_GAMES + 1];
 static int game_count;
 
 static vita2d_font *font;
+static void *font_data;           // the font file, kept for the other sizes
+static int font_bytes;
 static vita2d_texture *tex_overlay, *tex_outline, *tex_play, *tex_psvita, *tex_search, *tex_settings, *tex_store_bg, *tex_startup;
+static vita2d_texture *tex_play_sel;
 static vita2d_texture *tex_ring[ANIM_FRAMES], *tex_shine[ANIM_FRAMES];
 static Sound snd_move, snd_enter, snd_back, snd_tab;
 static vita2d_texture *tex_menu, *tex_menu_sel, *tex_heart, *tex_search_sel;
@@ -100,7 +110,34 @@ static Sound load_sound(const char *path) {
 static vita2d_font *load_font(const char *path) {
     int size = 0;
     void *data = read_file(path, &size);
-    return data ? vita2d_load_font_mem(data, size) : NULL;
+    if (!data)
+        return NULL;
+    font_data = data;
+    font_bytes = size;
+    return vita2d_load_font_mem(data, size);
+}
+
+// vita2d keeps each letter at the first size it was drawn in and stretches it for the
+// others, which lets specks of its neighbour show (the digit 2 had one). So each size
+// gets a font of its own, all reading the same file in memory.
+static vita2d_font *font_for(int size) {
+    static struct {
+        int size;
+        vita2d_font *font;
+    } made[16];
+    static int count;
+    for (int i = 0; i < count; i++)
+        if (made[i].size == size)
+            return made[i].font;
+    if (count < 16 && font_data) {
+        vita2d_font *f = vita2d_load_font_mem(font_data, font_bytes);
+        if (f) {
+            made[count].size = size;
+            made[count++].font = f;
+            return f;
+        }
+    }
+    return font;
 }
 
 // ---------------------------------------------------------------- pictures
@@ -471,10 +508,12 @@ static void build_view(int tab) {
     view_count = 0;
     int limit = HOME_LIMITS[home_limit], shown_games = 0;
     for (int i = 0; i < game_count; i++) {
+        if (games[i].deleted)
+            continue;
         if (tab == TAB_FAVORITES) {
             if (games[i].favorite)
                 view[view_count++] = i;
-        } else if (games[i].is_store || !limit || shown_games++ < limit) {
+        } else if (!games[i].hidden && (games[i].is_store || !limit || shown_games++ < limit)) {
             view[view_count++] = i;
         }
     }
@@ -499,6 +538,30 @@ static void save_favorites(void) {
         return;
     for (int i = 0; i < game_count; i++) {
         if (games[i].favorite) {
+            sceIoWrite(fd, games[i].id, 9);
+            sceIoWrite(fd, "\n", 1);
+        }
+    }
+    sceIoClose(fd);
+}
+
+static void load_hidden(void) {
+    int size = 0;
+    char *data = read_file(HIDDEN_LIST, &size);
+    for (int at = 0; data && at + 9 <= size; at += 10)
+        for (int i = 0; i < game_count; i++)
+            if (!games[i].is_store && memcmp(games[i].id, data + at, 9) == 0)
+                games[i].hidden = 1;
+    free(data);
+}
+
+static void save_hidden(void) {
+    sceIoMkdir(DATA_DIR, 0777);
+    SceUID fd = sceIoOpen(HIDDEN_LIST, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    for (int i = 0; i < game_count; i++) {
+        if (games[i].hidden) {
             sceIoWrite(fd, games[i].id, 9);
             sceIoWrite(fd, "\n", 1);
         }
@@ -589,25 +652,188 @@ static void draw_scaled(vita2d_texture *tex, float x, float y, float w, float h,
 
 static void text(int x, int y, unsigned color, int size, const char *s) {
     if (font)
-        vita2d_font_draw_text(font, x, y, color, size, s);
+        vita2d_font_draw_text(font_for(size), x, y, color, size, s);
 }
 
 static unsigned faded(unsigned color, float a) {
     return (color & 0x00FFFFFF) | ((unsigned)((color >> 24) * a) << 24);
 }
 
+// A lightning bolt as one thin zigzag lying along the battery, so the charge shows around it.
+static void draw_bolt(float x, float y, unsigned color) {
+    static const float P[4][2] = { { 0, 6 }, { 11, 1 }, { 9, 5 }, { 20, 0 } };
+    for (int i = 0; i < 3; i++) {
+        float dx = P[i + 1][0] - P[i][0], dy = P[i + 1][1] - P[i][1];
+        int steps = (int)(fmaxf(fabsf(dx), fabsf(dy)) + 0.5f);
+        for (int k = 0; k <= steps; k++)
+            vita2d_draw_rectangle(x + P[i][0] + dx * k / steps, y + P[i][1] + dy * k / steps, 1.5f, 1.5f, color);
+    }
+}
+
+// The charge as a number with a battery next to it, drawn like the Vita's own: the tip on
+// the left, green inside, red when low, with a bolt over it while charging.
+static void draw_battery(float a) {
+    int pct = scePowerGetBatteryLifePercent();
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d%%", pct);
+    text(846, 40, faded(GREY, a), 19, buf);
+
+    int charging = scePowerIsBatteryCharging();
+    unsigned edge = faded(GREY, a);
+    unsigned fill = faded(pct <= 20 && !charging ? RGBA8(235, 70, 70, 255) : RGBA8(80, 205, 80, 255), a);
+    int x = 901, y = 26;                            // the body; the tip sticks out to its left
+    vita2d_draw_rectangle(x, y, 30, 2, edge);
+    vita2d_draw_rectangle(x, y + 13, 30, 2, edge);
+    vita2d_draw_rectangle(x, y + 2, 2, 11, edge);
+    vita2d_draw_rectangle(x + 28, y + 2, 2, 11, edge);
+    vita2d_draw_rectangle(x - 3, y + 4, 3, 7, edge);
+    int w = (22 * pct + 99) / 100;
+    if (w > 0)
+        vita2d_draw_rectangle(x + 26 - w, y + 4, w, 7, fill);      // empties towards the right
+    if (charging) {
+        unsigned dark = faded(RGBA8(10, 12, 16, 220), a);
+        draw_bolt(x + 5, y + 5, dark);                             // a shadow, so it stands out
+        draw_bolt(x + 5, y + 4, faded(WHITE, a));
+    }
+}
+
+// ---- notifications: read from the Vita's own list, which we never change
+
+#define NOTIF_DB     "ur0:shell/db/app.db"
+#define SEEN_NOTE    DATA_DIR "/seen.txt"      // time of the newest one you have looked at
+
+static Notif notes[NOTIF_MAX];
+static int note_count;
+static char note_seen[24];                     // newer than this: show the red dot
+static struct {
+    int open, first, sel;
+    char new_since[24];                        // which rows were new when it was opened
+} center;
+// The things on the top bar the cursor can go to. The numbers are the values of on_top.
+enum { TOP_NONE, TOP_SEARCH, TOP_GEAR, TOP_BELL, TOP_FAVORITES, TOP_VITA, TOP_COUNT };
+static int top_focus;        // which of them has the cursor
+static float bar_zoom;       // 0: cursor on the games, 1: on the top bar, which comes down and grows
+static struct {
+    float x, y, w, h;
+} top_hit[TOP_COUNT];        // where each one was last drawn, for touch
+
+static void notes_load(void) {
+    int size = 0;
+    uint8_t *db = read_file(NOTIF_DB, &size);
+    if (db) {
+        note_count = notif_parse(db, size, notes, NOTIF_MAX);
+        free(db);
+    }
+}
+
+static void notes_start(void) {
+    int size = 0;
+    char *seen = read_file(SEEN_NOTE, &size);
+    if (seen)
+        snprintf(note_seen, sizeof(note_seen), "%.*s", size, seen);
+    free(seen);
+    notes_load();
+}
+
+static void center_open(void) {
+    notes_load();
+    memset(&center, 0, sizeof(center));
+    center.open = 1;
+    snprintf(center.new_since, sizeof(center.new_since), "%s", note_seen);
+    if (!note_count)
+        return;
+    snprintf(note_seen, sizeof(note_seen), "%s", notes[0].time);
+    sceIoMkdir(DATA_DIR, 0777);
+    SceUID fd = sceIoOpen(SEEN_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd >= 0) {
+        sceIoWrite(fd, note_seen, strlen(note_seen));
+        sceIoClose(fd);
+    }
+}
+
+static void draw_disc(float x, float y, float r, unsigned color) {
+    for (int row = -(int)r; row < (int)r; row++) {
+        float half = sqrtf(r * r - (row + 0.5f) * (row + 0.5f));
+        vita2d_draw_rectangle(x - half, y + row, 2 * half, 1, color);
+    }
+}
+
+static void draw_bell(float x, float y, float k, unsigned color) {
+    draw_disc(x, y - 3 * k, 8 * k, color);
+    vita2d_draw_rectangle(x - 8 * k, y - 3 * k, 16 * k, 10 * k, color);
+    vita2d_draw_rectangle(x - 11 * k, y + 7 * k, 22 * k, 3 * k, color);
+    draw_disc(x, y - 11 * k, 2 * k, color);
+    draw_disc(x, y + 12 * k, 3 * k, color);
+}
+
+static float between(float from, float to, float t) {
+    return from + (to - from) * t;
+}
+
 static void draw_top_bar(float a, int tab) {
-    text(123, 40, faded(tab == TAB_FAVORITES ? WHITE : GREY, a), 19, tr("Favorites"));
-    text(238, 40, faded(tab == TAB_VITA ? WHITE : GREY, a), 19, "PS Vita");
-    draw_scaled(tex_search, 671, 19, 27, 27, (unsigned)(255 * a));
-    draw_scaled(tex_settings, 721, 19, 27, 27, (unsigned)(255 * a));
+    // Normally along the top edge. With the cursor on it, it comes down to the middle,
+    // spreads out around the centre of the screen and gets bigger.
+    float z = bar_zoom, k = 1 + 0.4f * z;
+    int size = z > 0.5f ? 28 : 19;
+    const char *names[2] = { tr("Favorites"), "PS Vita" };
+    float big[2] = { 120, 100 }, now_w[2] = { 90, 70 };
+    for (int i = 0; i < 2 && font; i++) {
+        big[i] = vita2d_font_text_width(font_for(28), 28, names[i]);
+        now_w[i] = vita2d_font_text_width(font_for(size), size, names[i]);
+    }
+    const float space = 56, group = 92, icons = 76;
+    float left = 480 - (big[0] + space + big[1] + group + 2 * icons + 20) / 2;
+    float tab_x[2] = { between(123, left, z), between(238, left + big[0] + space, z) };
+    float first_icon = left + big[0] + space + big[1] + group;
+    float mid_y = between(32.5f, 88, z);
+
+    for (int i = 0; i < 2; i++) {
+        int id = i ? TOP_VITA : TOP_FAVORITES, current = tab == (i ? TAB_VITA : TAB_FAVORITES);
+        unsigned color = current ? WHITE : GREY;
+        if (top_focus == id) {                  // a white pill behind it
+            float r = size * 0.85f;
+            draw_disc(tab_x[i], mid_y, r, WHITE);
+            draw_disc(tab_x[i] + now_w[i], mid_y, r, WHITE);
+            vita2d_draw_rectangle(tab_x[i], mid_y - (int)r, now_w[i], 2 * (int)r, WHITE);
+            color = RGBA8(30, 32, 40, 255);
+        }
+        text(tab_x[i], mid_y + size * 0.38f, faded(color, a), size, names[i]);
+        top_hit[id].x = tab_x[i] - 15;
+        top_hit[id].y = mid_y - 28;
+        top_hit[id].w = now_w[i] + 30;
+        top_hit[id].h = 56;
+    }
+
+    float bell = between(634.5f, first_icon, z), search = between(684.5f, first_icon + icons, z),
+          gear = between(734.5f, first_icon + 2 * icons, z);
+    if (top_focus == TOP_BELL)
+        draw_disc(bell, mid_y, 22 * k, WHITE);
+    draw_bell(bell, mid_y, k, faded(top_focus == TOP_BELL ? RGBA8(30, 32, 40, 255) : RGBA8(200, 202, 208, 255), a));
+    if (note_count && strcmp(notes[0].time, note_seen) > 0)
+        draw_disc(bell + 10 * k, mid_y - 10 * k, 5 * k, faded(RGBA8(235, 70, 70, 255), a));
+    if (top_focus == TOP_SEARCH)
+        draw_scaled(tex_search_sel, search - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
+    if (top_focus == TOP_GEAR)
+        draw_scaled(tex_gear_sel, gear - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
+    draw_scaled(tex_search, search - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
+    draw_scaled(tex_settings, gear - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
+    float at[3] = { bell, search, gear };
+    int ids[3] = { TOP_BELL, TOP_SEARCH, TOP_GEAR };
+    for (int i = 0; i < 3; i++) {
+        top_hit[ids[i]].x = at[i] - 25 * k;
+        top_hit[ids[i]].y = mid_y - 28;
+        top_hit[ids[i]].w = 50 * k;
+        top_hit[ids[i]].h = 56;
+    }
+
+    // the clock and battery stay in the corner
     SceDateTime now;
     sceRtcGetCurrentClockLocalTime(&now);
     char buf[16];
     snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.minute);
-    text(785, 40, faded(GREY, a), 19, buf);
-    snprintf(buf, sizeof(buf), "%d%%", scePowerGetBatteryLifePercent());
-    text(852, 40, faded(GREY, a), 19, buf);
+    text(781, 40, faded(GREY, a), 19, buf);
+    draw_battery(a);
 }
 
 // 0 before `from`, 1 after `to`, easing out in between.
@@ -622,8 +848,9 @@ static float phase(int t, int from, int to) {
 
 // scroll is the (fractional) index of the game under the selection frame.
 // intro_t counts up to INTRO_END; tiles fly in from the right, then the selected one grows.
-static void draw_tiles(float scroll, int intro_t) {
-    float open = phase(intro_t, 40, 60);
+// shrink: 0 the selected tile stands out, 1 all tiles are the same size.
+static void draw_tiles(float scroll, int intro_t, float shrink) {
+    float open = phase(intro_t, 40, 60) * (1 - shrink);
     for (int i = 0; i < view_count; i++) {
         float d = i - scroll;
         if (d < -2.0f || d > 7.0f)
@@ -641,7 +868,7 @@ static void draw_tiles(float scroll, int intro_t) {
             x = SEL_X + d * (364 - SEL_X);
         else
             x = 364 + (d - 1.0f) * 120;
-        float y = TILE_Y + (SEL_Y - TILE_Y) * grow * open;
+        float y = TILE_Y + (SEL_Y - TILE_Y) * grow * open + 90 * shrink;
         // before the selected tile opens up, the row is evenly spaced
         x += (1 - open) * (d <= -0.5f ? 39 : d < 0.5f ? 42 : -40);
         float in = 1;
@@ -761,7 +988,7 @@ static const char *shown_name(void) {
 
 static void centred_text(int y, unsigned color, int size, const char *s) {
     if (font)
-        text(480 - vita2d_font_text_width(font, size, s) / 2, y, color, size, s);
+        text(480 - vita2d_font_text_width(font_for(size), size, s) / 2, y, color, size, s);
 }
 
 // a goes from 1 down to 0 as the screen is left.
@@ -785,13 +1012,13 @@ static void draw_welcome(int t, int on_power, float a) {
 // ---------------------------------------------------------------- settings
 
 enum { WELCOME_OFF, WELCOME_FIRST_BOOT, WELCOME_ALWAYS, WELCOME_CHOICES };
-enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_RESTART, SEC_COUNT };
+enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_UPDATE, SEC_RESTART, SEC_COUNT };
 enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART };
-enum { SETTINGS_STAY, SETTINGS_CLOSE, SETTINGS_EDIT_NAME, SETTINGS_VITA };
+enum { SETTINGS_STAY, SETTINGS_CLOSE, SETTINGS_EDIT_NAME, SETTINGS_VITA, SETTINGS_EDIT_KEY, SETTINGS_UPDATE };
 
 #define MAX_AVATARS  64
 #define LIST_Y       108          // first row of a settings page
-#define LIST_ROW     52
+#define LIST_ROW     47
 #define PICK_Y       136          // first row of a pop-up list
 #define PICK_ROW     47
 #define PICK_ROWS    6
@@ -891,7 +1118,7 @@ static void settings_open(void) {
 }
 
 static int page_rows(void) {
-    return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE ? 2 : 1;
+    return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
 }
 
 static int pick_count(void) {
@@ -1032,6 +1259,8 @@ static int settings_update(unsigned pressed, const Touch *t) {
         st.section_row = st.row;
         if (st.row == SEC_VITA)
             return SETTINGS_VITA;
+        if (st.row == SEC_UPDATE)
+            return SETTINGS_UPDATE;
         if (st.row == SEC_RESTART) {
             open_picker(PICK_RESTART);
         } else if (st.row == SEC_LANGUAGE) {            // only one thing in there: go straight to the list
@@ -1047,6 +1276,8 @@ static int settings_update(unsigned pressed, const Touch *t) {
     } else if (st.section == SEC_LIBRARY) {
         open_picker(PICK_LIMIT);
     } else if (st.section == SEC_ARTWORK) {
+        if (st.row == 1)
+            return SETTINGS_EDIT_KEY;
         animations_on = !animations_on;
         save_settings();
     } else {
@@ -1057,7 +1288,7 @@ static int settings_update(unsigned pressed, const Touch *t) {
 
 static void right_text(int right, int y, unsigned color, int size, const char *s) {
     if (font)
-        text(right - vita2d_font_text_width(font, size, s), y, color, size, s);
+        text(right - vita2d_font_text_width(font_for(size), size, s), y, color, size, s);
 }
 
 // Text broken between words so that no line is wider than `width`.
@@ -1067,7 +1298,7 @@ static void wrapped_text(int x, int y, int width, unsigned color, int size, cons
         int n = strcspn(s, " ");
         char longer[192];
         snprintf(longer, sizeof(longer), "%s%s%.*s", line, line[0] ? " " : "", n, s);
-        if (line[0] && vita2d_font_text_width(font, size, longer) > width) {
+        if (line[0] && vita2d_font_text_width(font_for(size), size, longer) > width) {
             text(x, y, color, size, line);
             y += size + 5;
             snprintf(line, sizeof(line), "%.*s", n, s);
@@ -1142,7 +1373,7 @@ static void draw_picker(void) {
 
 static void draw_settings(void) {
     static const char *sections[SEC_COUNT] = { "Profile", "Library", "Artwork", "User experience", "Language",
-                                               "Vita settings", "Restart" };
+                                               "Vita settings", "Check for updates", "Restart" };
     draw_scaled(tex_startup, 0, 0, 960, 544, 255);
     text(72, 37, GREY, 13, "PS5ITA");
     text(70, 79, WHITE, 31, tr(st.section < 0 ? "Settings" : sections[st.section]));
@@ -1157,6 +1388,7 @@ static void draw_settings(void) {
         settings_row_draw(SEC_LANGUAGE, tex_sec[SEC_LANGUAGE], tr("Language"), tr("The language PS5ita uses."),
                           language_name(language));
         settings_row_draw(SEC_VITA, tex_settings, tr("Vita settings"), tr("Wi-Fi, Bluetooth, screen and more"), NULL);
+        settings_row_draw(SEC_UPDATE, tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
         settings_row_draw(SEC_RESTART, profile.power, tr("Restart"), tr("Reboot your Vita"), NULL);
     } else if (st.section == SEC_PROFILE) {
         settings_row_draw(0, tex_sec[SEC_PROFILE], tr("Name"), tr("Shown on the profile screen"), shown_name());
@@ -1168,6 +1400,8 @@ static void draw_settings(void) {
     } else if (st.section == SEC_ARTWORK) {
         settings_row_draw(0, tex_sec[SEC_ARTWORK], tr("Animated covers"), tr("Moving covers for the game you're on"),
                           tr(animations_on ? "On" : "Off"));
+        settings_row_draw(1, tex_sec[SEC_ARTWORK], tr("SteamGridDB key"), tr("Needed to download artwork"),
+                          tr(artwork_has_key() ? "Added" : "Not set"));
     } else {
         settings_row_draw(0, tex_sec[SEC_EXPERIENCE], tr("Profile screen"), tr("When to show it"),
                           tr(WELCOME_NAMES[welcome_mode]));
@@ -1182,23 +1416,232 @@ static void draw_settings(void) {
         draw_picker();
 }
 
+// ---------------------------------------------------------------- updates
+
+static int update_open;
+
+static void update_input(unsigned pressed, const Touch *t) {
+    int state = update_state();
+    if (t->tap)
+        pressed |= touch_in(t, 235, 140, 490, 260) ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+    if (state == UPDATE_INSTALLING)
+        return;                             // let it finish
+    if (pressed & SCE_CTRL_CIRCLE) {
+        if (state != UPDATE_READY) {
+            update_open = 0;
+            sound_play(&snd_back);
+        }
+    }
+    if (!(pressed & SCE_CTRL_CROSS))
+        return;
+    sound_play(&snd_enter);
+    if (state == UPDATE_AVAILABLE)
+        update_install();
+    else if (state == UPDATE_READY)
+        sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);       // start the new one
+    else if (state == UPDATE_FAILED || state == UPDATE_OFFLINE)
+        update_check();
+    else if (state != UPDATE_CHECKING)
+        update_open = 0;
+}
+
+static void draw_update(void) {
+    int state = update_state();
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 190));
+    vita2d_draw_rectangle(235, 140, 490, 260, RGBA8(36, 39, 46, 255));
+    text(265, 188, WHITE, 26, tr("Check for updates"));
+    char line[96] = "";
+    const char *says = "Checking...", *keys = "O: back";
+    if (state == UPDATE_CURRENT) {
+        says = "You have the newest version.";
+    } else if (state == UPDATE_NONE_PUBLISHED) {
+        says = "No updates have been published yet.";
+    } else if (state == UPDATE_AVAILABLE) {
+        snprintf(line, sizeof(line), "%s  >  %s", "v" APP_VERSION, update_version());
+        says = "A new version is available.";
+        keys = "X: install     O: back";
+    } else if (state == UPDATE_INSTALLING) {
+        says = "Downloading. Keep your Vita on.";
+        keys = "";
+    } else if (state == UPDATE_READY) {
+        says = "Installed.";
+        keys = "X: restart PS5ita";
+    } else if (state == UPDATE_OFFLINE) {
+        says = "Connect to Wi-Fi first.";
+        keys = "X: try again     O: back";
+    } else if (state == UPDATE_FAILED) {
+        says = "That didn't work. Nothing was changed.";
+        keys = "X: try again     O: back";
+    }
+    wrapped_text(265, 244, 430, WHITE, 21, tr(says));
+    if (line[0])
+        text(265, 300, GREY, 21, line);
+    text(265, 372, GREY, 18, tr(keys));
+}
+
+// ---------------------------------------------------------------- notification center
+
+#define NOTE_ROWS  5
+#define NOTE_Y     104
+#define NOTE_H     78
+
+// Cuts a line short, with dots, so that it fits.
+static void fitted_text(int x, int y, unsigned color, int size, int room, const char *s) {
+    if (!font)
+        return;
+    char line[200];
+    snprintf(line, sizeof(line), "%s", s);
+    if (vita2d_font_text_width(font_for(size), size, line) > room) {
+        size_t n = strlen(line);
+        if (n > sizeof(line) - 4)
+            n = sizeof(line) - 4;
+        do {
+            do {
+                n--;
+            } while (n && ((unsigned char)line[n] & 0xC0) == 0x80);      // not inside a letter
+            strcpy(line + n, "...");
+        } while (n && vita2d_font_text_width(font_for(size), size, line) > room);
+    }
+    text(x, y, color, size, line);
+}
+
+// The Vita stores UTC; show it as your own clock would.
+static void note_when(const char *utc, char *out, size_t room) {
+    int year, month, day, hour, minute;
+    out[0] = 0;
+    if (sscanf(utc, "%d-%d-%d %d:%d", &year, &month, &day, &hour, &minute) != 5)
+        return;
+    SceDateTime t;
+    memset(&t, 0, sizeof(t));
+    t.year = year;
+    t.month = month;
+    t.day = day;
+    t.hour = hour;
+    t.minute = minute;
+    SceRtcTick tick, local;
+    if (sceRtcGetTick(&t, &tick) >= 0 && sceRtcConvertUtcToLocalTime(&tick, &local) >= 0)
+        sceRtcSetTick(&t, &local);
+    snprintf(out, room, "%d/%d  %02d:%02d", t.day, t.month, t.hour, t.minute);
+}
+
+static const char *note_sender(const Notif *n) {
+    if (n->title[0])
+        return n->title;
+    for (int i = 0; i < game_count; i++)
+        if (strcmp(games[i].id, n->app) == 0)
+            return games[i].title;
+    return strncmp(n->app, "NPXS", 4) == 0 ? "PS Vita" : n->app;
+}
+
+// Returns 1 when it should close.
+static int center_input(unsigned pressed, const Touch *t) {
+    int before = center.sel;
+    if (pressed & SCE_CTRL_UP)
+        center.sel--;
+    if (pressed & SCE_CTRL_DOWN)
+        center.sel++;
+    center.sel -= t->step_y;
+    if (t->tap && t->y >= NOTE_Y && t->y < NOTE_Y + NOTE_ROWS * NOTE_H)
+        center.sel = center.first + (t->y - NOTE_Y) / NOTE_H;
+    if (center.sel >= note_count)
+        center.sel = note_count - 1;
+    if (center.sel < 0)
+        center.sel = 0;
+    if (center.sel < center.first)
+        center.first = center.sel;
+    if (center.sel >= center.first + NOTE_ROWS)
+        center.first = center.sel - NOTE_ROWS + 1;
+    if (center.sel != before)
+        sound_play(&snd_move);
+    return (pressed & SCE_CTRL_CIRCLE) || (t->tap && (t->y < 90 || t->y > 495));
+}
+
+static void draw_center(void) {
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(20, 22, 28, 255));
+    text(70, 62, WHITE, 28, tr("Notifications"));
+    vita2d_draw_rectangle(70, 90, 820, 1, RGBA8(255, 255, 255, 50));
+    if (!note_count)
+        centred_text(280, GREY, 22, tr("No notifications"));
+    for (int i = center.first; i < note_count && i < center.first + NOTE_ROWS; i++) {
+        const Notif *n = &notes[i];
+        int y = NOTE_Y + (i - center.first) * NOTE_H;
+        if (i == center.sel)
+            vita2d_draw_rectangle(70, y, 820, NOTE_H - 6, RGBA8(255, 255, 255, 30));
+        if (strcmp(n->time, center.new_since) > 0)
+            draw_disc(84, y + 24, 5, RGBA8(235, 70, 70, 255));
+        char when[24];
+        note_when(n->time, when, sizeof(when));
+        if (font)
+            text(876 - vita2d_font_text_width(font_for(17), 17, when), y + 30, GREY, 17, when);
+        fitted_text(100, y + 31, WHITE, 21, 620, note_sender(n));
+        fitted_text(100, y + 59, GREY, 18, 760, n->text);
+    }
+    vita2d_draw_rectangle(70, 497, 820, 1, RGBA8(255, 255, 255, 50));
+    text(70, 524, GREY, 18, tr("O: back"));
+}
+
 // ---------------------------------------------------------------- options menu
 
-#define MENU_ROWS 4
-#define MENU_Y    195
-#define MENU_H    330
+#define MENU_ROWS 6
+#define MENU_Y    102
+#define MENU_H    432
+#define MENU_STEP 63
+
+static int menu_confirm;             // the menu is asking "delete this?"
+static const char *menu_note;        // what to say there instead of the warning
+
+static void draw_menu_row(int slot, int on, const char *label) {
+    int y = MENU_Y + 28 + slot * MENU_STEP;
+    if (on)
+        draw_scaled(tex_menu_sel, 364, y, 387, 59, 255);
+    text(396, y + 37, on ? WHITE : GREY, 21, tr(label));
+}
 
 static void draw_menu(const Game *g, int row) {
     const char *labels[MENU_ROWS] = { "Play", g->favorite ? "Remove from favorites" : "Add to favorites",
-                                      "Download artwork", "Close" };
+                                      g->hidden ? "Show on home" : "Hide from home",
+                                      "Download artwork", "Delete", "Close" };
     vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 120));
     draw_scaled(tex_menu, 364, MENU_Y, 387, MENU_H, 255);
-    for (int i = 0; i < MENU_ROWS; i++) {
-        int y = MENU_Y + 32 + i * 69;
-        if (i == row)
-            draw_scaled(tex_menu_sel, 364, y, 387, 59, 255);
-        text(396, y + 37, i == row ? WHITE : GREY, 21, tr(labels[i]));
+    if (menu_confirm) {
+        char name[40];
+        snprintf(name, sizeof(name), strlen(g->title) > 28 ? "%.28s..." : "%s", g->title);
+        text(396, MENU_Y + 62, WHITE, 22, name);
+        text(396, MENU_Y + 106, GREY, 17, tr(menu_note ? menu_note : "Delete it from your Vita?"));
+        draw_menu_row(2, row == 0, "Cancel");
+        draw_menu_row(3, row == 1, "Delete");
+        return;
     }
+    for (int i = 0; i < MENU_ROWS; i++)
+        draw_menu_row(i, i == row, labels[i]);
+}
+
+// Removes an installed app the way VitaShell does. Returns 0 when it is gone.
+static int delete_app(const char *id) {
+    uint32_t opt[0x100] = { 0 };
+    opt[1] = (uint32_t)&opt[0];
+    uint32_t paf_args[] = { 0x400000, 0xEA60, 0x40000, 0, 0 };
+    sceSysmoduleLoadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, sizeof(paf_args), paf_args, (void *)opt);
+    int result = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
+    if (result < 0)
+        return result;
+    result = scePromoterUtilityInit();
+    if (result >= 0) {
+        result = scePromoterUtilityDeletePkg(id);
+        int busy = 1;
+        for (int i = 0; result >= 0 && busy && i < 600; i++) {     // a minute at most
+            if (scePromoterUtilityGetState(&busy) < 0)
+                break;
+            sceKernelDelayThread(100000);
+        }
+        scePromoterUtilityExit();
+    }
+    sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
+
+    char path[64];
+    snprintf(path, sizeof(path), "ux0:app/%s/eboot.bin", id);
+    SceIoStat st;
+    return sceIoGetstat(path, &st) >= 0 ? -1 : result < 0 ? result : 0;
 }
 
 // ---------------------------------------------------------------- search
@@ -1211,10 +1654,10 @@ static const char KEYS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 static struct {
     int open;
-    int naming;              // the keyboard is being used to type your name
+    int naming;              // the keyboard is typing your name (1) or the SteamGridDB key (2)
     int row, col;            // key under the cursor
     int in_results, result;  // or the highlighted result
-    char query[24];
+    char query[48];
     int hits[MAX_GAMES];     // matching games, as indexes into games[]
     int hit_count;
 } search;
@@ -1232,7 +1675,7 @@ static int title_matches(const char *title, const char *query) {
 static void search_filter(void) {
     search.hit_count = 0;
     for (int i = 0; i < game_count && !search.naming; i++)
-        if (!games[i].is_store && title_matches(games[i].title, search.query))
+        if (!games[i].is_store && !games[i].deleted && title_matches(games[i].title, search.query))
             search.hits[search.hit_count++] = i;
     search.result = 0;
 }
@@ -1250,6 +1693,12 @@ static void name_open(const char *name) {
     snprintf(search.query, sizeof(search.query), "%.*s", (int)sizeof(search.query) - 1, name);
 }
 
+static void key_open(void) {
+    memset(&search, 0, sizeof(search));
+    search.open = 1;
+    search.naming = 2;          // starts empty: the saved key is never shown
+}
+
 static void search_delete(void) {
     size_t n = strlen(search.query);
     if (n) {
@@ -1261,8 +1710,12 @@ static void search_delete(void) {
 
 static void search_type(char c) {
     size_t n = strlen(search.query);
-    if (n + 1 < sizeof(search.query)) {
-        if (search.naming && n && search.query[n - 1] != ' ' && c >= 'A' && c <= 'Z')
+    if (search.naming == 2 && c == ' ')
+        return;                             // keys have no spaces
+    if (n + 1 < (search.naming == 2 ? sizeof(search.query) : 24)) {
+        if (search.naming == 2 && c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';                 // keys are in small letters
+        else if (search.naming == 1 && n && search.query[n - 1] != ' ' && c >= 'A' && c <= 'Z')
             c += 'a' - 'A';                 // names get a capital only at the start of a word
         search.query[n] = c;
         search.query[n + 1] = 0;
@@ -1385,18 +1838,19 @@ static unsigned search_touch(const Touch *t) {
 static void draw_key(int x, int y, int w, int on, const char *label) {
     vita2d_draw_rectangle(x, y, w, 46, on ? WHITE : RGBA8(255, 255, 255, 28));
     if (font)
-        text(x + (w - vita2d_font_text_width(font, 21, label)) / 2, y + 31,
+        text(x + (w - vita2d_font_text_width(font_for(21), 21, label)) / 2, y + 31,
              on ? RGBA8(20, 22, 30, 255) : WHITE, 21, label);
 }
 
 static void draw_search(void) {
     draw_scaled(tex_startup, 0, 0, 960, 544, 255);
-    text(60, 52, WHITE, 30, tr(search.naming ? "Your name" : "Search"));
+    text(60, 52, WHITE, 30, tr(search.naming == 2 ? "SteamGridDB key" : search.naming ? "Your name" : "Search"));
     vita2d_draw_rectangle(60, 74, 402, 50, RGBA8(0, 0, 0, 120));
     if (search.query[0])
-        text(76, 108, WHITE, 24, search.query);
+        text(76, search.naming == 2 ? 106 : 108, WHITE, search.naming == 2 ? 18 : 24, search.query);
     else
-        text(76, 108, GREY, 21, tr(search.naming ? "Type your name" : "Type a game's name"));
+        text(76, 108, GREY, 21, tr(search.naming == 2 ? "Type your key" : search.naming ? "Type your name"
+                                                                         : "Type a game's name"));
 
     for (int r = 0; r < KEY_ROWS - 1; r++) {
         for (int c = 0; c < KEY_COLS; c++) {
@@ -1412,6 +1866,13 @@ static void draw_search(void) {
              tr(search.naming ? "O: done" : "O: back"));
     text(60, 530, GREY, 17, hint);
 
+    if (search.naming == 2) {               // where to find it, and how far along you are
+        char typed[24];
+        snprintf(typed, sizeof(typed), "%d / 32", (int)strlen(search.query));
+        text(520, 108, WHITE, 24, typed);
+        wrapped_text(520, 160, 380, GREY, 18, tr("Get your free key at steamgriddb.com: sign in, open Preferences, then API."));
+        wrapped_text(520, 260, 380, GREY, 18, tr("Press O when you're done. Leave it empty to keep your old key."));
+    }
     if (search.naming)
         return;
     if (!search.hit_count) {
@@ -1472,7 +1933,7 @@ static int by_letter(const void *a, const void *b) {
 static void lib_open(void) {
     lib.count = 0;
     for (int i = 0; i < game_count; i++)
-        if (!games[i].is_store)
+        if (!games[i].is_store && !games[i].deleted)
             lib.list[lib.count++] = i;
     qsort(lib.list, lib.count, sizeof(int), by_letter);
     if (lib.sel >= lib.count)
@@ -1557,9 +2018,8 @@ static void draw_library(void) {
     sceRtcGetCurrentClockLocalTime(&now);
     char buf[16];
     snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.minute);
-    text(785, 40, GREY, 19, buf);
-    snprintf(buf, sizeof(buf), "%d%%", scePowerGetBatteryLifePercent());
-    text(852, 40, GREY, 19, buf);
+    text(781, 40, GREY, 19, buf);
+    draw_battery(1.0f);
 
     int here = lib.count ? letter_of(games[lib.list[lib.sel]].title) : -1;
     for (int i = 0; i < LETTERS; i++) {
@@ -1744,6 +2204,10 @@ static void launch(int g) {
     snprintf(uri, sizeof(uri), "psgm:play?titleid=%s", games[g].id);
     if (!games[g].is_store)
         note_played(games[g].id);
+    if (games[g].hidden) {              // played again: back on the home row
+        games[g].hidden = 0;
+        save_hidden();
+    }
     // Tell VAL what is starting, so it notices when it closes even if it is sent
     // to the background before it has appeared.
     sceIoMkdir("ux0:data/VitaAutoLauncher", 0777);
@@ -1777,6 +2241,7 @@ int main(void) {
     tex_overlay = load_png("app0:assets/ui/background_overlay.png");
     tex_outline = load_png("app0:assets/ui/cover_selected_outline.png");
     tex_play = load_png("app0:assets/ui/install_unselected.png");
+    tex_play_sel = load_png("app0:assets/ui/install_selected.png");
     tex_psvita = load_png("app0:assets/ui/catpsvita.png");
     tex_search = load_png("app0:assets/ui/search.png");
     tex_settings = load_png("app0:assets/ui/settings.png");
@@ -1808,6 +2273,8 @@ int main(void) {
 
     find_games();
     load_favorites();
+    load_hidden();
+    notes_start();
     artwork_start();
     for (int i = 0; i < game_count; i++)        // fetch pictures for games that have none
         if (!games[i].is_store && !has_cover_art(games[i].id))
@@ -1850,7 +2317,7 @@ int main(void) {
     int welcome = welcome_mode == WELCOME_ALWAYS || (welcome_mode == WELCOME_FIRST_BOOT && fresh_boot);
     if (fresh_boot && !welcome)
         sceIoRemove(BOOT_NOTE);
-    int on_top = 0, in_settings = 0;      // on_top: 0 the games, 1 the search icon, 2 the gear
+    int on_top = 0, in_settings = 0;      // on_top: 0 the games, otherwise what has the cursor on the top bar (TOP_...)
     int menu_open = 0, menu_row = 0;
     int welcome_t = 0, leaving = 0, on_power = 0;
     int rested = 0;          // frames the selection has stayed where it is
@@ -1958,6 +2425,11 @@ int main(void) {
 
         if (in_settings) {
             int was_animated = animations_on;
+            if (update_open) {                          // the update box has the buttons
+                update_input(pressed, &touch);
+                pressed = 0;
+                memset(&touch, 0, sizeof(touch));
+            }
             int what = settings_update(pressed, &touch);
             if (animations_on != was_animated) {
                 if (!animations_on)
@@ -1976,6 +2448,12 @@ int main(void) {
             } else if (what == SETTINGS_VITA) {
                 save_resume(tab, 0, 1, view_count ? item(selected)->id : "");
                 open_vita_settings();
+            } else if (what == SETTINGS_UPDATE) {
+                update_open = 1;
+                update_check();
+            } else if (what == SETTINGS_EDIT_KEY) {
+                in_settings = 0;
+                key_open();
             } else if (what == SETTINGS_EDIT_NAME) {
                 in_settings = 0;
                 name_open(profile.name);
@@ -1983,6 +2461,20 @@ int main(void) {
             vita2d_start_drawing();
             vita2d_clear_screen();
             draw_settings();
+            if (update_open)
+                draw_update();
+            vita2d_end_drawing();
+            vita2d_swap_buffers();
+            continue;
+        }
+        if (center.open) {
+            if (center_input(pressed, &touch)) {
+                center.open = 0;
+                sound_play(&snd_back);
+            }
+            vita2d_start_drawing();
+            vita2d_clear_screen();
+            draw_center();
             vita2d_end_drawing();
             vita2d_swap_buffers();
             continue;
@@ -1993,8 +2485,13 @@ int main(void) {
             memset(&touch, 0, sizeof(touch));
             pressed = 0;
             if (search.naming && !search.open) {        // done typing: save, back to settings
-                snprintf(profile.name, sizeof(profile.name), "%s", search.query);
-                save_profile();
+                if (search.naming == 2) {
+                    if (search.query[0])
+                        artwork_set_key(search.query);
+                } else {
+                    snprintf(profile.name, sizeof(profile.name), "%s", search.query);
+                    save_profile();
+                }
                 search.naming = 0;
                 in_settings = 1;
                 continue;
@@ -2008,6 +2505,7 @@ int main(void) {
                 continue;
             }
             // show the chosen game on the home screen and start it
+            on_top = 0;
             tab = TAB_VITA;
             build_view(tab);
             selected = view_count > 1 ? 1 : 0;
@@ -2025,8 +2523,10 @@ int main(void) {
             if (touch.tap) {
                 if (touch_in(&touch, 364, MENU_Y, 387, MENU_H)) {
                     for (int i = 0; i < MENU_ROWS; i++) {
-                        if (touch_in(&touch, 364, MENU_Y + 32 + i * 69, 387, 59)) {
-                            menu_row = i;
+                        if (menu_confirm && (i < 2 || i > 3))
+                            continue;
+                        if (touch_in(&touch, 364, MENU_Y + 28 + i * MENU_STEP, 387, 59)) {
+                            menu_row = menu_confirm ? i - 2 : i;
                             pressed |= SCE_CTRL_CROSS;
                         }
                     }
@@ -2038,11 +2538,52 @@ int main(void) {
                 menu_row--;
                 sound_play(&snd_move);
             }
-            if ((pressed & SCE_CTRL_DOWN) && menu_row < MENU_ROWS - 1) {
+            if ((pressed & SCE_CTRL_DOWN) && menu_row < (menu_confirm ? 1 : MENU_ROWS - 1)) {
                 menu_row++;
                 sound_play(&snd_move);
             }
-            if (pressed & SCE_CTRL_CROSS) {
+            if ((pressed & SCE_CTRL_CROSS) && menu_confirm) {
+                if (menu_row == 0) {
+                    menu_open = menu_confirm = 0;
+                    sound_play(&snd_back);
+                } else if (strcmp(games[menu_game].id, "VITASHELL") == 0) {
+                    menu_note = "VitaShell can't be deleted here.";     // it is how you fix things
+                    menu_row = 0;
+                    sound_play(&snd_back);
+                } else {
+                    sound_play(&snd_enter);
+                    menu_note = "Deleting...";
+                    vita2d_start_drawing();
+                    vita2d_clear_screen();
+                    draw_menu(&games[menu_game], menu_row);
+                    vita2d_end_drawing();
+                    vita2d_swap_buffers();
+                    if (delete_app(games[menu_game].id) != 0) {
+                        menu_note = "Couldn't delete it.";
+                        menu_row = 0;
+                    } else {
+                        menu_open = menu_confirm = 0;
+                        games[menu_game].deleted = 1;
+                        if (games[menu_game].favorite) {
+                            games[menu_game].favorite = 0;
+                            save_favorites();
+                        }
+                        build_view(tab);
+                        if (selected >= view_count)
+                            selected = view_count ? view_count - 1 : 0;
+                        scroll = selected;
+                        if (view_count)
+                            request_art(view[selected]);
+                        if (lib.open)
+                            lib_open();
+                    }
+                }
+            } else if ((pressed & SCE_CTRL_CROSS) && menu_row == 4) {
+                menu_confirm = 1;
+                menu_note = NULL;
+                menu_row = 0;                 // Cancel is the safe one to start on
+                sound_play(&snd_enter);
+            } else if (pressed & SCE_CTRL_CROSS) {
                 menu_open = 0;
                 if (menu_row == 0) {
                     sound_play(&snd_enter);
@@ -2062,6 +2603,16 @@ int main(void) {
                     }
                 } else if (menu_row == 2) {
                     sound_play(&snd_enter);
+                    games[menu_game].hidden = !games[menu_game].hidden;
+                    save_hidden();
+                    build_view(tab);
+                    if (selected >= view_count)
+                        selected = view_count ? view_count - 1 : 0;
+                    scroll = selected;
+                    if (view_count)
+                        request_art(view[selected]);
+                } else if (menu_row == 3) {
+                    sound_play(&snd_enter);
                     artwork_request(games[menu_game].id, games[menu_game].title, 1);
                     if (animations_on)
                         artwork_request_animated(games[menu_game].id, games[menu_game].title, 1);
@@ -2069,7 +2620,7 @@ int main(void) {
                     sound_play(&snd_back);
                 }
             } else if (pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_TRIANGLE)) {
-                menu_open = 0;
+                menu_open = menu_confirm = 0;
                 sound_play(&snd_back);
             }
             pressed = 0;
@@ -2106,50 +2657,90 @@ int main(void) {
         }
 
         // taps on the top bar
-        if (touch.tap && touch.y < 60) {
-            on_top = 0;
-            if (touch_in(&touch, 100, 0, 120, 60))
-                pressed |= SCE_CTRL_LTRIGGER;               // Favorites
-            else if (touch_in(&touch, 220, 0, 110, 60))
-                pressed |= SCE_CTRL_RTRIGGER;               // PS Vita
-            else if (touch_in(&touch, 655, 0, 55, 60)) {
-                search_open();
-                sound_play(&snd_enter);
-            } else if (touch_in(&touch, 710, 0, 60, 60)) {
-                in_settings = 1;
-                settings_open();
-                sound_play(&snd_enter);
+        if (touch.tap) {
+            int hit = TOP_NONE;
+            for (int i = TOP_SEARCH; i < TOP_COUNT; i++)
+                if (touch_in(&touch, top_hit[i].x, top_hit[i].y, top_hit[i].w, top_hit[i].h))
+                    hit = i;
+            if (hit) {
+                on_top = hit == TOP_FAVORITES || hit == TOP_VITA ? 0 : hit;
+                touch.tap = 0;                      // the tap is used up
+                if (hit == TOP_FAVORITES) {
+                    pressed |= SCE_CTRL_LTRIGGER;
+                } else if (hit == TOP_VITA) {
+                    pressed |= SCE_CTRL_RTRIGGER;
+                } else {
+                    if (hit == TOP_BELL) {
+                        center_open();
+                    } else if (hit == TOP_SEARCH) {
+                        search_open();
+                    } else {
+                        in_settings = 1;
+                        settings_open();
+                    }
+                    sound_play(&snd_enter);
+                }
             }
         }
+        static int on_play = 0;
         if (touch.tap || touch.hold || touch.step_x)
-            on_top = 0;
+            on_top = on_play = 0;
+        if (!view_count)
+            on_play = 0;
 
-        // Up goes to the icons at the top: search and settings.
+        // Up goes to the top bar: the two tabs, notifications, search and settings.
+        static const int ORDER[5] = { TOP_FAVORITES, TOP_VITA, TOP_BELL, TOP_SEARCH, TOP_GEAR };
+        unsigned switch_tab = 0;
         if (on_top && (pressed & SCE_CTRL_CROSS)) {
-            if (on_top == 1) {
+            if (on_top == TOP_BELL) {
+                center_open();                      // the cursor stays put for when it closes
+            } else if (on_top == TOP_SEARCH) {
                 search_open();
-            } else {
+            } else if (on_top == TOP_GEAR) {
                 in_settings = 1;
                 settings_open();
+            } else {
+                on_top = 0;                         // on a tab, X goes back to its games
             }
-            on_top = 0;
             sound_play(&snd_enter);
             pressed = 0;
-        } else if ((pressed & SCE_CTRL_UP) && !on_top) {
-            on_top = 1;
+        } else if ((pressed & SCE_CTRL_UP) && !on_top && !on_play) {
+            on_top = tab == TAB_FAVORITES ? TOP_FAVORITES : TOP_VITA;
             sound_play(&snd_move);
         } else if (on_top && (pressed & (SCE_CTRL_DOWN | SCE_CTRL_CIRCLE))) {
             on_top = 0;
             sound_play(&snd_move);
-        } else if (on_top == 1 && (pressed & SCE_CTRL_RIGHT)) {
-            on_top = 2;
-            sound_play(&snd_move);
-        } else if (on_top == 2 && (pressed & SCE_CTRL_LEFT)) {
-            on_top = 1;
-            sound_play(&snd_move);
+            pressed &= ~(SCE_CTRL_DOWN | SCE_CTRL_CIRCLE);
+        } else if (on_top && (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) {
+            int i = 0;
+            while (i < 4 && ORDER[i] != on_top)
+                i++;
+            int to = i + ((pressed & SCE_CTRL_RIGHT) ? 1 : -1);
+            if (to >= 0 && to < 5) {
+                on_top = ORDER[to];
+                if (on_top == TOP_FAVORITES)        // moving onto a tab shows it, like on a PS5
+                    switch_tab = SCE_CTRL_LTRIGGER;
+                else if (on_top == TOP_VITA)
+                    switch_tab = SCE_CTRL_RTRIGGER;
+                sound_play(&snd_move);
+            }
         }
         if (on_top)
-            pressed = 0;
+            pressed = switch_tab;
+
+        // Down goes to the PLAY button, Up or Circle back to the games; moving sideways does too.
+        if (!on_top && view_count) {
+            if (!on_play && (pressed & SCE_CTRL_DOWN)) {
+                on_play = 1;
+                sound_play(&snd_move);
+            } else if (on_play && (pressed & (SCE_CTRL_UP | SCE_CTRL_CIRCLE))) {
+                on_play = 0;
+                sound_play(&snd_move);
+                pressed &= ~(SCE_CTRL_UP | SCE_CTRL_CIRCLE);
+            }
+        }
+        if (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER))
+            on_play = 0;
 
         // L and R switch tabs
         int new_tab = tab;
@@ -2300,23 +2891,26 @@ int main(void) {
         vita2d_clear_screen();
         int on_library = view_count && item(selected)->is_library;
         int on_store = view_count && item(selected)->is_store && !on_library;
+        static float up;                    // how far the screen has changed over to the top bar
+        up += ((on_top ? 1.0f : 0.0f) - up) * 0.25f;
+        if (up < 0.004f)
+            up = 0;
         if (on_store)
-            draw_scaled(tex_store_bg, 0, 0, 960, 544, 255);
+            draw_scaled(tex_store_bg, 0, 0, 960, 544, (unsigned)(255 * (1 - up)));
         else if (bg && view_count && shown == current)
-            draw_scaled(bg, 0, 0, 960, 544, fade);
+            draw_scaled(bg, 0, 0, 960, 544, (unsigned)(fade * (1 - up)));
         draw_scaled(tex_overlay, 0, 0, 960, 544, 255);
         if (bar_in < 1)
             draw_scaled(tex_startup, 0, 0, 960, 544, (unsigned)(255 * (1 - bar_in)));
-        if (on_top == 1)
-            draw_scaled(tex_search_sel, 659.5f, 7.5f, 50, 50, 255);
-        if (on_top == 2)
-            draw_scaled(tex_gear_sel, 709.5f, 7.5f, 50, 50, 255);
+        top_focus = on_top;
+        bar_zoom = up;
         draw_top_bar(bar_in, tab);
+        info_in *= 1 - up;                  // the game's title, logo and button step aside
         unsigned info_a = (unsigned)(255 * info_in);
 
         if (view_count) {
-            draw_tiles(scroll, intro_t);
-            if (fabsf(scroll - selected) < 0.15f && intro_t >= 60)
+            draw_tiles(scroll, intro_t, up);
+            if (up < 0.05f && fabsf(scroll - selected) < 0.15f && intro_t >= 60)
                 draw_selection(since_intro);
             if (on_store) {
                 text(364, 222, faded(WHITE, info_in), 30, tr("Store"));
@@ -2326,7 +2920,7 @@ int main(void) {
                 draw_scaled(tex_psvita, 355, 190, 135, 42, info_a);
                 text(494, 222, faded(WHITE, info_in), 30, on_library ? tr("Game Library") : item(selected)->title);
                 if (item(selected)->favorite && font)
-                    draw_scaled(tex_heart, 494 + vita2d_font_text_width(font, 30, item(selected)->title) + 14, 202,
+                    draw_scaled(tex_heart, 494 + vita2d_font_text_width(font_for(30), 30, item(selected)->title) + 14, 202,
                                 20, 19, info_a);
             }
             if (!on_store && logo && shown == current) {
@@ -2334,11 +2928,11 @@ int main(void) {
                 float k = fminf(1.0f, fminf(340.0f / w, 140.0f / h));
                 draw_scaled(logo, 113, 348 - h * k / 2, w * k, h * k, (unsigned)(fade * info_in));
             }
-            draw_scaled(tex_play, 113, 448, 276, 55, info_a);
+            draw_scaled(on_play && tex_play_sel ? tex_play_sel : tex_play, 113, 448, 276, 55, info_a);
             if (font) {
                 const char *label = tr(on_store || on_library ? "OPEN" : "PLAY");
-                int w = vita2d_font_text_width(font, 21, label);
-                text(251 - w / 2, 483, faded(WHITE, info_in), 21, label);
+                int w = vita2d_font_text_width(font_for(21), 21, label);
+                text(251 - w / 2, 483, faded(on_play && tex_play_sel ? RGBA8(20, 22, 28, 255) : WHITE, info_in), 21, label);
             }
         } else if (tab == TAB_FAVORITES) {
             centred_text(260, WHITE, 28, tr("You haven't added favorites yet"));
@@ -2348,7 +2942,7 @@ int main(void) {
         }
         const char *note_text = artwork_status();
         if (note_text && font)
-            text(940 - vita2d_font_text_width(font, 17, note_text), 528, GREY, 17, note_text);
+            text(940 - vita2d_font_text_width(font_for(17), 17, note_text), 528, GREY, 17, note_text);
         if (menu_open)
             draw_menu(&games[menu_game], menu_row);
 
