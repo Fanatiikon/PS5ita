@@ -87,7 +87,7 @@ static vita2d_texture *tex_play_sel;
 static vita2d_texture *tex_ring[ANIM_FRAMES], *tex_shine[ANIM_FRAMES];
 static Sound snd_move, snd_enter, snd_back, snd_tab;
 static vita2d_texture *tex_menu, *tex_menu_sel, *tex_heart, *tex_search_sel;
-static vita2d_texture *tex_gear_sel, *tex_option, *tex_option_sel;
+static vita2d_texture *tex_gear_sel;
 
 // ---------------------------------------------------------------- files
 
@@ -2911,6 +2911,39 @@ static void launch(int g) {
     }
 }
 
+// ---------------------------------------------------------------- loaded after we're on screen
+
+// A sound can be asked for while it is still loading: its length goes in last, and until
+// then it counts as empty.
+static void load_sound_late(Sound *to, const char *path) {
+    Sound s = load_sound(path);
+    to->samples = s.samples;
+    to->gain = s.gain;
+    __sync_synchronize();
+    to->frames = s.frames;
+}
+
+// What the first screen doesn't show, so that we appear sooner. A picture that isn't
+// there yet is simply not drawn.
+static int late_thread(SceSize args, void *argp) {
+    load_sound_late(&snd_move, "app0:assets/audio/carousel.wav");
+    load_sound_late(&snd_enter, "app0:assets/audio/enter.wav");
+    load_sound_late(&snd_back, "app0:assets/audio/cancel.wav");
+    load_sound_late(&snd_tab, "app0:assets/audio/tab.wav");
+    tex_menu = load_png("app0:assets/ui/context_menu_bg.png");
+    tex_menu_sel = load_png("app0:assets/ui/context_menu_selection.png");
+    tex_search_sel = load_png("app0:assets/ui/search_selected.png");
+    tex_gear_sel = load_png("app0:assets/ui/settings_selected.png");
+    for (int i = 0; i < ANIM_FRAMES; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "app0:assets/ui/rs%02d.png", i);
+        tex_shine[i] = load_png(path);
+        snprintf(path, sizeof(path), "app0:assets/ui/ro%02d.png", i);
+        tex_ring[i] = load_png(path);
+    }
+    return sceKernelExitDeleteThread(0);
+}
+
 int main(void) {
     sceSysmoduleLoadModule(SCE_SYSMODULE_PGF);
     vita2d_init();
@@ -2934,24 +2967,7 @@ int main(void) {
     tex_settings = load_png("app0:assets/ui/settings.png");
 
     tex_startup = load_png("app0:assets/ui/startupbg.png");
-    for (int i = 0; i < ANIM_FRAMES; i++) {
-        char path[64];
-        snprintf(path, sizeof(path), "app0:assets/ui/ro%02d.png", i);
-        tex_ring[i] = load_png(path);
-        snprintf(path, sizeof(path), "app0:assets/ui/rs%02d.png", i);
-        tex_shine[i] = load_png(path);
-    }
-    snd_move = load_sound("app0:assets/audio/carousel.wav");
-    snd_enter = load_sound("app0:assets/audio/enter.wav");
-    snd_back = load_sound("app0:assets/audio/cancel.wav");
-    tex_gear_sel = load_png("app0:assets/ui/settings_selected.png");
-    tex_option = load_png("app0:assets/ui/install_unselected.png");
-    tex_option_sel = load_png("app0:assets/ui/install_selected.png");
-    snd_tab = load_sound("app0:assets/audio/tab.wav");
-    tex_menu = load_png("app0:assets/ui/context_menu_bg.png");
-    tex_menu_sel = load_png("app0:assets/ui/context_menu_selection.png");
     tex_heart = load_png("app0:assets/ui/Heart_Unselected.png");
-    tex_search_sel = load_png("app0:assets/ui/search_selected.png");
     sound_start();
     touch_start();
     load_settings();
@@ -3036,6 +3052,8 @@ int main(void) {
     }
     if (view_count)
         request_art(view[selected]);
+    SceUID late = sceKernelCreateThread("late_loader", late_thread, 0x10000100 + 30, 0x40000, 0, 0, NULL);
+    sceKernelStartThread(late, 0, NULL);
     SceUInt64 last_frame = sceKernelGetSystemTimeWide();
 
     while (1) {
