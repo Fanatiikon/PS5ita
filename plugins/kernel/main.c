@@ -22,13 +22,17 @@
 #include "valmenu.h"
 
 #define MAX_MS         5000
+#define LAUNCH_MAX_MS  15000     // waiting for an app that was just started
 #define BOOT_MAX_MS    9000      // starting up takes longer
 #define AFTER_EXIT_MS  3000
-#define RESUME_HOLD_MS 500       // how long LiveArea takes to get out of the way
+#define RESUME_HOLD_MS 500      // black this long after the game is back, as LiveArea leaves
+#define RESUME_MAX_MS  4000     // and never longer than this altogether
 #define PS_TAP_US      400000    // a press of PS shorter than this is a tap
 #define PS_GAP_US      300000    // and a second one this soon makes it a double press
 #define PS_COVER_MS    1500      // black after a press, until the launcher or menu takes over
 #define PS_HOLD_US     900000
+#define START_AGAIN_US 1500000   // for LiveArea to leave after an app is asked for again
+#define PS_LEAVE_US    500000    // how long an app gets to leave after PS
 #define WAKE_QUIET_US  1500000   // presses right after waking up are only to wake up
 // buttons that, pressed together with PS, make it something else (a screenshot, say)
 #define OTHER_BUTTONS  (0xFFFF | SCE_CTRL_VOLUP | SCE_CTRL_VOLDOWN)
@@ -86,6 +90,11 @@ static uint16_t *volatile shot16 = NULL;    // the same, two bytes a dot, if tha
 static uint32_t *volatile shot_pixels = NULL;
 
 static volatile int resuming = 0;           // the cover is over a game on its way back
+static volatile int launching = 0;          // the cover is over an app that was just started
+static volatile int start_pressed = 0;      // PS was pressed then, and nobody has asked yet
+static volatile int app_front = 0;          // an app is on the screen
+static volatile int leave_wanted = 0;       // PS was pressed over it: cover when it goes
+static volatile uint32_t leave_until;       // if it does by then
 
 static void cover(SceUID by, unsigned int ms, int logo) {
     if (!shell_pid)
@@ -97,6 +106,7 @@ static void cover(SceUID by, unsigned int ms, int logo) {
     with_logo = logo;
     with_picture = 0;
     resuming = 0;
+    launching = 0;
     asked_by = by;
     hold_until = (uint32_t)ksceKernelGetSystemTimeWide();
     until = hold_until + ms * 1000;
@@ -433,8 +443,17 @@ static int starting_app(void) {
            (int32_t)(until - (uint32_t)ksceKernelGetSystemTimeWide()) > 0;
 }
 
+// Black over LiveArea, which a press of PS is bringing up. The app may draw a few more
+// times as it leaves, so that mustn't end it.
+static void cover_leaving(void) {
+    leave_wanted = 0;
+    gone_pid = 0;
+    cover(shell_pid, PS_COVER_MS, 0);
+    hold_until += PS_HOLD_US;
+}
+
 static int ps_watch_thread(SceSize args, void *argp) {
-    int was_down = 0, tapped = 0, chosen = 0, spoiled = 0;
+    int was_down = 0, tapped = 0, chosen = 0, spoiled = 0, during_start = 0;
     uint32_t down_at = 0, tapped_at = 0, old_buttons = 0, closed_at = 0, quiet_until = 0;
     uint32_t last = (uint32_t)ksceKernelGetSystemTimeWide();
     while (!stopping) {
@@ -465,6 +484,7 @@ static int ps_watch_thread(SceSize args, void *argp) {
         last = now;
         if (down && !was_down) {
             down_at = now;
+            during_start = launching && starting_app();
             // a press that closes the menu, or the second of two. (The cover itself
             // doesn't spoil a press: after Resume it outlasts what it was hiding.)
             spoiled = starting_app() || menu_open || tapped || (int32_t)(quiet_until - now) > 0 ||
@@ -476,26 +496,42 @@ static int ps_watch_thread(SceSize args, void *argp) {
         if (!down && was_down && !spoiled && now - down_at < PS_TAP_US) {      // not held
             tapped = 1;
             tapped_at = now;
-            // The system is on its way to LiveArea already: hide that while we wait to
-            // see whether a second press follows, which lifts this again. The game may
-            // draw a few more times as it leaves, so that mustn't end it.
-            gone_pid = 0;
-            cover(shell_pid, PS_COVER_MS, 0);
-            hold_until += PS_HOLD_US;
+            // The system is on its way to LiveArea: hide that while we wait to see
+            // whether a second press follows, which lifts this again. Over an app, wait
+            // until it does leave (about a tenth of a second): if it has PS locked it
+            // stays, and mustn't be blacked out.
+            if (app_front) {
+                leave_until = now + PS_LEAVE_US;
+                leave_wanted = 1;
+            } else {
+                cover_leaving();
+            }
         }
         if (tapped && !down && now - tapped_at >= PS_GAP_US) {      // no second one came
             tapped = 0;
             ps_asked = 1;
         }
+        if (!down && was_down && during_start) {
+            during_start = 0;
+            start_pressed = 1;
+            // stay black while the app is fetched back, whatever draws meanwhile
+            hold_until = now + START_AGAIN_US;
+            if ((int32_t)(until - now) < LAUNCH_MAX_MS * 1000 / 2)
+                until = now + LAUNCH_MAX_MS * 1000 / 2;
+        }
+        if (down)
+            leave_wanted = 0;
         if (down && covering && !starting_app())
             covering = 0;
         uint32_t pressed = pad.buttons & ~old_buttons;
         old_buttons = pad.buttons;
         if (!menu_open) {
             chosen = 0;
-        } else if (now - menu_since >= MENU_MAX_US || (down && !was_down && now - menu_since >= PS_GAP_US)) {
-            menu_result = VALCOVER_MENU_GONE;       // PS: you want LiveArea
+        } else if (now - menu_since >= MENU_MAX_US) {
+            menu_result = VALCOVER_MENU_GONE;       // left alone: give the buttons back
             menu_open = 0;
+        } else if (!chosen && down && !was_down && now - menu_since >= PS_GAP_US) {
+            chosen = VALCOVER_MENU_RESUME;          // PS again puts the menu away
         } else if (!chosen && menu_asking) {
             // closing a game loses whatever wasn't saved, so ask first
             if (pressed & SCE_CTRL_CROSS)
@@ -527,7 +563,7 @@ static int ps_watch_thread(SceSize args, void *argp) {
             }
             if (pressed & SCE_CTRL_CIRCLE)
                 chosen = VALCOVER_MENU_RESUME;
-        } else if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {
+        } else if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_PSBUTTON))) {
             // only once the button is let go, so that LiveArea never sees it
             gone_pid = 0;
             cover(shell_pid, MAX_MS, 0);
@@ -552,13 +588,13 @@ static int menu_blocks(void) {
     return menu_open && ksceKernelGetProcessId() == shell_pid;
 }
 
-// Empties what was just handed to LiveArea, all but the PS button.
+// Empties what was just handed to LiveArea, the PS button too.
 static void hide_buttons(SceCtrlData *user, int count) {
     for (int i = 0; i < count && i < 64; i++) {
         SceCtrlData d;
         if (ksceKernelCopyFromUser(&d, user + i, sizeof(d)) < 0)
             return;
-        d.buttons &= SCE_CTRL_PSBUTTON;
+        d.buttons = 0;
         d.lx = d.ly = d.rx = d.ry = 127;
         ksceKernelCopyToUser(user + i, &d, sizeof(d));
     }
@@ -712,8 +748,15 @@ int valCoverShow(unsigned int ms) {
     gone_pid = 0;
     SceUID by = ksceKernelGetProcessId();
     cover(by, ms, 0);
-    if (by != shell_pid)
+    if (by != shell_pid) {
         picture_wanted = 1;         // a launcher starting something
+        // Big games take longer to appear than anyone may ask for, and until one does
+        // it is LiveArea underneath, with PS working. It lifts as soon as the app draws.
+        if (ms >= MAX_MS) {
+            until = hold_until + LAUNCH_MAX_MS * 1000;
+            launching = 1;
+        }
+    }
     EXIT_SYSCALL(state);
     return VALCOVER_VERSION;
 }
@@ -731,14 +774,38 @@ int valCoverBoot(unsigned int ms) {
 
 // For going back to an app that is already open. It draws again at once, while LiveArea
 // is still on its way out, so the cover stays on for a moment whatever else draws.
+int valCoverStartPress(void) {
+    uint32_t state;
+    ENTER_SYSCALL(state);
+    int result = start_pressed;
+    start_pressed = 0;
+    EXIT_SYSCALL(state);
+    return result;
+}
+
+int valCoverFront(int front) {
+    uint32_t state;
+    ENTER_SYSCALL(state);
+    app_front = front != 0;
+    if (front && resuming && covering) {    // it is back: LiveArea is on its way out
+        until = (uint32_t)ksceKernelGetSystemTimeWide() + RESUME_HOLD_MS * 1000;
+        hold_until = until;
+        resuming = 0;
+    }
+    if (!front && leave_wanted && (int32_t)(leave_until - (uint32_t)ksceKernelGetSystemTimeWide()) > 0)
+        cover_leaving();
+    EXIT_SYSCALL(state);
+    return 0;
+}
+
 int valCoverResume(void) {
     uint32_t state;
     ENTER_SYSCALL(state);
     gone_pid = 0;
-    // The Vita takes about 0.6 s. The game isn't always seen drawing, so the time
-    // given here is what usually ends the cover.
-    cover(ksceKernelGetProcessId(), RESUME_HOLD_MS + 200, 0);
-    hold_until += RESUME_HOLD_MS * 1000;
+    // How long the game takes to come back varies, so this is only the longest we
+    // wait: valCoverFront shortens it once the game is there.
+    cover(ksceKernelGetProcessId(), RESUME_MAX_MS, 0);
+    hold_until = until;             // the game drawing mustn't end it
     resuming = 1;
     EXIT_SYSCALL(state);
     return 0;

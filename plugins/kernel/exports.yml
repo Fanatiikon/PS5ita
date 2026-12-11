@@ -17,6 +17,8 @@ ValCover:
         - valCoverBoot
         - valCoverPsTwice
         - valCoverResume
+        - valCoverFront
+        - valCoverStartPress
         - valCoverMenu
         - valCoverMenuResult
         - valCoverPsHeld

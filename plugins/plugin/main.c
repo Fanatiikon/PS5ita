@@ -35,6 +35,7 @@ static int cover_version;       // 0: none, or an older one
 #define PLAYED_SAVE_US 30000000  // how often play time is written down (30 s)
 
 #define COVER_MAX_MS   3000      // the black cover never stays longer than this
+#define EXIT_COVER_MS  5000      // after a game closes: longer than the longest wait above
 #define LIVEAREA_BUDDY "NPXS10079"
 #define TITLEID_LEN    9
 #define MAX_RUNNING    8
@@ -107,6 +108,8 @@ static int read_config(char *dst) {
 
 // How long to see an empty LiveArea before deciding the game has quit. Some apps close
 // and reopen themselves as they start (VitaDeploy does), so a new one gets longer.
+static int closed_from_menu;     // you closed it: it isn't about to open itself again
+
 static int exit_wait_polls(void) {
     static char name[10];
     static SceUInt64 since;
@@ -114,8 +117,9 @@ static int exit_wait_polls(void) {
     if (strcmp(name, fg_game) != 0) {
         memcpy(name, fg_game, sizeof(name));
         since = now;
+        closed_from_menu = 0;
     }
-    return now - since < JUST_STARTED_US ? RESTART_POLLS : EXIT_WAIT_POLLS;
+    return !closed_from_menu && now - since < JUST_STARTED_US ? RESTART_POLLS : EXIT_WAIT_POLLS;
 }
 
 // Returns 1 if found, 0 if a complete scan confirms absence,
@@ -314,7 +318,7 @@ static void cover_start(void) {
     }
     // Plain black, even for PS5ita: another app may be coming instead (a game closed to
     // make way for it), and the logo would stay on top of that one.
-    valCoverShow(COVER_MAX_MS);
+    valCoverShow(EXIT_COVER_MS);
 }
 
 // Asks the kernel to cover the screen the instant this game ends, without waiting
@@ -472,7 +476,7 @@ static void ps_twice(void) {
     if (cover_version < VALCOVER_HAS_PS_TWICE || valCoverPsTwice() != 1 || session_disabled || disabled_flag_exists())
         return;
     if (app_still_in_front())
-        return;
+        return;             // the app has PS for itself
     char titleid[10];
     if (!read_config(titleid))
         return;
@@ -509,6 +513,7 @@ static void menu_answer(void) {
         switch_game(choice - VALCOVER_MENU_GAME);
     } else if (choice == VALCOVER_MENU_CLOSE) {
         // once it is gone, the launcher is opened as after any closed game
+        closed_from_menu = 1;
         if (!fg_game[0] || sceAppMgrDestroyAppByName(fg_game) < 0)
             cover_stop();
     }
@@ -627,8 +632,35 @@ static void count_play_time(const char *front) {
 // LAUNCHED_PATH. Without that, an app sent to the background while still loading is
 // never seen on screen, and closing it goes unnoticed. Returns 1 once that app is
 // running, having made it the tracked game.
+static char expected[10];       // the app a launcher last said it was starting
+
+// PS while it was still loading sends it to the background before it has appeared: ask
+// for it again until it is on screen. Once isn't always enough, as the system may still
+// be busy with the press.
+#define AGAIN_FIRST_US 500000
+#define AGAIN_US       1500000
+#define AGAIN_TRIES    5
+
+static void start_ps(void) {
+    static SceUInt64 next;
+    static int tries;
+    if (cover_version >= VALCOVER_HAS_START_PS && valCoverStartPress() == 1 && expected[0]) {
+        tries = AGAIN_TRIES;
+        next = sceKernelGetSystemTimeWide() + AGAIN_FIRST_US;
+    }
+    if (!tries || sceKernelGetSystemTimeWide() < next)
+        return;
+    if (app_still_in_front() && tries < AGAIN_TRIES) {
+        tries = 0;                          // it is here
+        return;
+    }
+    launch_titleid(expected);
+    next = sceKernelGetSystemTimeWide() + AGAIN_US;
+    if (!--tries)
+        cover_stop();                       // give up: show what there is
+}
+
 static int adopt_launched(void) {
-    static char expected[10];
     static int polls_left = 0;
 
     SceUID fd = sceIoOpen(LAUNCHED_PATH, SCE_O_RDONLY, 0);
@@ -678,6 +710,7 @@ static int launcher_thread(SceSize args, void *argp) {
         sceKernelDelayThread(POLL_US);
 
         if (state != STATE_INIT) {
+            start_ps();
             ps_twice();
             menu_answer();
         }
@@ -861,6 +894,7 @@ static int launcher_thread(SceSize args, void *argp) {
                         cover_start();      // hide LiveArea from here on
                     if (livearea_stable >= exit_wait_polls()) {
                         livearea_stable = 0;
+                        closed_from_menu = 0;
                         if (cover_wanted())     // nothing else came: it is the launcher's turn
                             cover_boot(COVER_MAX_MS);
                         int redirect_result = maybe_redirect();
@@ -905,7 +939,27 @@ static int launcher_thread(SceSize args, void *argp) {
 
 void _start() __attribute__((weak, alias("module_start")));
 
+// Tells the kernel plugin when an app comes onto the screen or leaves it. It has to hear
+// of that at once, which the main loop is too slow for.
+static int front_thread(SceSize args, void *argp) {
+    int told = -1;
+    while (1) {
+        if (cover_version >= VALCOVER_HAS_FRONT) {
+            int front = app_still_in_front();
+            if (front != told) {
+                valCoverFront(front);
+                told = front;
+            }
+        }
+        sceKernelDelayThread(10000);
+    }
+    return 0;
+}
+
 int module_start(SceSize argc, const void *args) {
+    SceUID front = sceKernelCreateThread("val_front", front_thread, 0x10000100, 0x2000, 0, 0, NULL);
+    if (front >= 0)
+        sceKernelStartThread(front, 0, NULL);
     stop_requested = 0;
 
     launcher_thread_id = sceKernelCreateThread(

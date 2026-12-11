@@ -2,10 +2,12 @@
 
 // valCoverSetShell and valCoverShow return this. Older plugins return 0, and don't have
 // valCoverResume or valCoverPsTwice: calling those there crashes.
-#define VALCOVER_VERSION 4
+#define VALCOVER_VERSION 6
 #define VALCOVER_HAS_PS_TWICE 2     // from this version on
 #define VALCOVER_HAS_MENU     3
 #define VALCOVER_HAS_PS_HELD  4
+#define VALCOVER_HAS_FRONT    5
+#define VALCOVER_HAS_START_PS 6
 
 // what valCoverMenuResult returns
 enum { VALCOVER_MENU_WAITING, VALCOVER_MENU_RESUME, VALCOVER_MENU_CLOSE, VALCOVER_MENU_GONE,
@@ -18,6 +20,12 @@ int valCoverShow(unsigned int ms);
 int valCoverHide(void);
 // For going back to an app that is already open.
 int valCoverResume(void);
+// Whether an app is on the screen, told whenever that changes. While one is, a press of
+// PS covers nothing until the app leaves: it may have the button locked, and stay.
+int valCoverFront(int front);
+// 1, once, if PS was pressed while an app that was just started hadn't appeared yet.
+// It can't be reliably kept from LiveArea then, so the app has to be asked for again.
+int valCoverStartPress(void);
 // Like valCoverShow, with the PS5ita logo in the middle.
 int valCoverBoot(unsigned int ms);
 // 1 if the PS button has been pressed once (not twice, not held) since the last call.
