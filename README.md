@@ -14,10 +14,14 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 - Runs at 60 fps
 - Warns you if another app is still open before starting a game, and closes it for you
 - A home row of your most recently played games, with a shimmer around the selected one
-- A Game Library with everything, A to Z
+- A Game Library with everything
 - Favorites, search and touch screen support
 - A PS5-style top bar: press Up and it comes down to the middle
-- A notification center showing your Vita's own notifications
+- A control center on START: volume, brightness, your Vita's notifications, sleep and power off
+- Game cards beside PLAY showing time played, when you last played and the game's size
+- Games that are still open show a spinning wheel and **RESUME**, and can be closed from the options menu
+- Sort the Game Library by name, last played or time played
+- Installs [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher) for you, from Settings
 - Hide apps from the home row until you play them again, or delete them
 - Updates itself from this page: **Settings → Check for updates**
 - A profile with a name and picture, and an optional profile screen
@@ -27,11 +31,15 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 
 ## With Vita Auto Launcher
 
-PS5ita works on its own. With [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher) installed (**version 1.3.0 or newer**) you also get:
+PS5ita works on its own. [Vita Auto Launcher](https://github.com/Fanatiikon/vita-auto-launcher) is built in: go to **Settings → Vita Auto Launcher → Install**, then restart. The same screen updates it, switches its black cover on or off, and uninstalls it.
+
+With it you also get:
 
 - PS5ita opening when the Vita boots, and again when you close a game
+- Pressing **PS** twice to jump to PS5ita from anywhere
+- Play time that keeps counting even when a big game closes PS5ita
 - A profile screen that appears only after a reboot, if you choose "First boot"
-- With its optional `ValCover.skprx`, a black screen instead of a glimpse of LiveArea when games open and close, and a PS5ita logo while the Vita starts (the logo needs the [NoLockScreen](https://github.com/TheOfficialFloW/VitaTweaks) plugin)
+- With its black cover (`ValCover.skprx`), a black screen instead of a glimpse of LiveArea when games open and close, and a PS5ita logo while the Vita starts (the logo needs the [NoLockScreen](https://github.com/TheOfficialFloW/VitaTweaks) plugin)
 
 ## Download
 
@@ -44,7 +52,7 @@ New versions install from the Vita: **Settings → Check for updates**. Only the
 
 ### Coming from 1.x
 
-Version 2.0 can't be installed by the in-app updater. Delete the old PS5ita bubble from the home screen, then install the new `PS5ita.vpk` with VitaShell. Your favorites, settings and cover art are kept. (Installing over the old one works too, but the home screen page stays without its new background.) If you use Vita Auto Launcher, update it to 1.3.0 too.
+Version 2.0 can't be installed by the in-app updater. Delete the old PS5ita bubble from the home screen, then install the new `PS5ita.vpk` with VitaShell. Your favorites, settings and cover art are kept. (Installing over the old one works too, but the home screen page stays without its new background.) If you use Vita Auto Launcher, update it too, from **Settings → Vita Auto Launcher**.
 
 ## Building
 
@@ -61,6 +69,8 @@ Only needed if you want your own look or want to change the code. You need Docke
    sh build.sh
    ```
 4. Copy `out/PS5ita.vpk` to your Vita and install it with VitaShell.
+
+The copy of Vita Auto Launcher that PS5ita installs is in `val/app`. To put a newer build of it there, run `python get_val.py path/to/VALConfigurator.vpk`.
 
 ## Your artwork
 
@@ -134,9 +144,13 @@ Artwork is downloaded from [SteamGridDB](https://www.steamgriddb.com) with your 
 |--------|--------------------|
 | Left / Right | Move between games |
 | Down | Select the PLAY button |
-| Up | Go to the top bar: Favorites, PS Vita, notifications, search, settings |
+| Right, from PLAY | Open the game cards |
+| Up | Go to the top bar: Favorites, PS Vita, search, settings |
 | L / R | Favorites / PS Vita |
-| Triangle | Options: favorite, hide, download artwork, delete |
+| Triangle | Options: favorite, hide, download artwork, delete, close the game |
+| START | Control center |
+| Square, in the Game Library | Change the sorting |
+| PS twice, anywhere | Come back to PS5ita (needs Vita Auto Launcher) |
 
 ## License and credits
 
