@@ -23,7 +23,7 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 - Sort the Game Library by name, last played or time played
 - Optional category tabs: Favorites, PS Vita, Games, Homebrew and PSP, with "Move to" in the options menu
 - The game's tile grows into its artwork when you start it, and the artwork stays up while it loads
-- A pause menu over LiveArea (PS twice in a big game): Resume, Close, or switch to a recent game, with touch
+- A pause menu over LiveArea (PS once in a big game): Resume, Close, or switch to a recent game, with touch
 - PSP games (Adrenaline) start and close cleanly
 - Opens the Vita's settings, browser, photos, music, videos, trophies and messages from **Settings → Vita apps**
 - Starts in about 1.5 seconds on a Vita 1000
@@ -42,8 +42,8 @@ PS5ita works on its own. Its plugins (based on [Vita Auto Launcher](https://gith
 With it you also get:
 
 - PS5ita opening when the Vita boots, and again when you close a game
-- Pressing **PS** once inside PS5ita for the control center, and twice to jump to PS5ita from anywhere
-- In a big game, **PS twice** opens a pause menu: Resume, Close, or switch to a recent game
+- Pressing **PS** once in any game takes you back to PS5ita. In a big game it opens a pause menu instead: Resume, Close, or switch to a recent game
+- Inside PS5ita, **PS** once opens the control center, and twice goes to LiveArea
 - Play time that keeps counting even when a big game closes PS5ita
 - A profile screen that appears only after a reboot, if you choose "First boot"
 - With its black cover (`ValCover.skprx`), a black screen instead of a glimpse of LiveArea when games open and close, and a PS5ita logo while the Vita starts (the logo needs the [NoLockScreen](https://github.com/TheOfficialFloW/VitaTweaks) plugin)
@@ -157,7 +157,8 @@ Artwork is downloaded from [SteamGridDB](https://www.steamgriddb.com) with your 
 | Triangle | Options: favorite, hide, download artwork, delete, close the game |
 | START | Control center |
 | Square, in the Game Library | Change the sorting |
-| PS twice, anywhere | Come back to PS5ita (needs the plugins) |
+| PS, in a game | Come back to PS5ita, or the pause menu in a big game (needs the plugins) |
+| PS twice | LiveArea |
 
 ## License and credits
 
