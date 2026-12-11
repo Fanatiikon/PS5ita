@@ -74,6 +74,9 @@ static volatile int menu_asking = 0;        // what will happen if you say yes
 static volatile int menu_result = VALCOVER_MENU_GONE;
 static volatile uint32_t menu_since;
 static uint32_t menu_line[MENU_W];
+_Static_assert(VALSURE_W == MENU_W && VALSURE_H == MENU_H, "sure.bin has the size of the built-in menu");
+static uint8_t sure_gray[VALSURE_W * VALSURE_H];   // the launcher's own "are you sure?"
+static volatile int sure_loaded;
 // the launcher's picture of the menu, if it left one for this game
 static ValMenuHeader shot;
 static char wanted_game[12];                // the menu has been asked for, for this game
@@ -333,19 +336,24 @@ static void paint_menu(const SceDisplayFrameBuf *p) {
     }
     unsigned int left = (p->width - MENU_W) / 2, top = (p->height - MENU_H) / 2;
     const unsigned char *picture = menu_pixels[sure ? 2 : menu_row ? 1 : 0];
+    int own = sure && sure_loaded && (shot_pixels || shot16);       // the launcher's words
     for (unsigned int y = 0; y < p->height; y++) {
         uint32_t *row = (uint32_t *)p->base + y * p->pitch;
         if (ksceKernelCopyToUser(row, black_row, p->width * 4) < 0)
             break;
         if (y >= top && y < top + MENU_H) {
-            const unsigned char *from = picture + (y - top) * MENU_W;
+            const unsigned char *from = own ? sure_gray + (y - top) * MENU_W : picture + (y - top) * MENU_W;
             int line = y - top;
-            for (int x = 0; x < MENU_W; x++)
-                menu_line[x] = menu_colors[from[x]];
+            if (own)
+                for (int x = 0; x < MENU_W; x++)
+                    menu_line[x] = 0xFF000000 | from[x] * 0x010101u;
+            else
+                for (int x = 0; x < MENU_W; x++)
+                    menu_line[x] = menu_colors[from[x]];
             if (sure && lit && line >= 142 && line < 188) {     // light up the one chosen
                 int start = lit == 1 ? 20 : MENU_W / 2 + 4;
                 for (int x = start; x < start + MENU_W / 2 - 24; x++)
-                    if (from[x] == picture[0] &&        // behind the words only
+                    if (from[x] == (own ? 0 : picture[0]) &&    // behind the words only
                         inside(x - start, line - 142, MENU_W / 2 - 24, 46, 23) >= 8)
                         menu_line[x] = 0xFF6E4A3A;
             }
@@ -551,10 +559,20 @@ static void load_picture(void) {
 }
 
 // Loads the launcher's picture, if there is one and it was made for this game.
+// The launcher's own "are you sure?", if it wrote one: otherwise the built-in English one.
+static void load_sure(void) {
+    SceUID fd = ksceIoOpen(VALSURE_PATH, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return;
+    sure_loaded = ksceIoRead(fd, sure_gray, sizeof(sure_gray)) == sizeof(sure_gray);
+    ksceIoClose(fd);
+}
+
 static void load_shot(const char *game) {
     const int bytes = VALMENU_W * VALMENU_H * 4;
     shot_pixels = NULL;
     shot16 = NULL;
+    sure_loaded = 0;
     SceUID fd = ksceIoOpen(VALMENU_PATH, SCE_O_RDONLY, 0);
     if (fd < 0)
         return;
@@ -576,6 +594,8 @@ static void load_shot(const char *game) {
         }
     }
     ksceIoClose(fd);
+    if (shot_pixels || shot16)
+        load_sure();
 }
 
 // Pressing PS once means you want the launcher. Pressing it twice means you want

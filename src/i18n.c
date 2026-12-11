@@ -11,6 +11,15 @@ const char *language_name(int lang) {
 // English, Spanish, Portuguese, German, Italian, Polish
 static const char *const TEXT[][LANG_COUNT] = {
     { "Favorites", "Favoritos", "Favoritos", "Favoriten", "Preferiti", "Ulubione" },
+    { "Game paused", "Juego en pausa", "Jogo em pausa", "Spiel pausiert", "Gioco in pausa", "Gra wstrzymana" },
+    { "Resume game", "Reanudar juego", "Retomar jogo", "Spiel fortsetzen", "Riprendi gioco", "Wznów grę" },
+    { "Close game", "Cerrar juego", "Fechar jogo", "Spiel beenden", "Chiudi gioco", "Zamknij grę" },
+    { "Switch to", "Cambiar a", "Mudar para", "Wechseln zu", "Passa a", "Przełącz na" },
+    { "X: choose     O: resume", "X: elegir     O: reanudar", "X: escolher     O: retomar", "X: wählen     O: fortsetzen", "X: scegli     O: riprendi", "X: wybierz     O: wznów" },
+    { "Close this game?", "¿Cerrar este juego?", "Fechar este jogo?", "Dieses Spiel beenden?", "Chiudere questo gioco?", "Zamknąć tę grę?" },
+    { "Anything you haven't saved will be lost.", "Se perderá lo que no hayas guardado.", "O que não foi guardado perder-se-á.", "Nicht gespeicherte Daten gehen verloren.", "Ciò che non hai salvato andrà perso.", "Wszystko, czego nie zapisano, zostanie utracone." },
+    { "X: close it", "X: cerrar", "X: fechar", "X: beenden", "X: chiudi", "X: zamknij" },
+    { "O: go back", "O: volver", "O: voltar", "O: zurück", "O: indietro", "O: wróć" },
     { "Games", "Juegos", "Jogos", "Spiele", "Giochi", "Gry" },
     { "Closing...", "Cerrando...", "A fechar...", "Wird geschlossen...", "Chiusura...", "Zamykanie..." },
     { "Homebrew", "Homebrew", "Homebrew", "Homebrew", "Homebrew", "Homebrew" },

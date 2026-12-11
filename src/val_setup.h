@@ -3,7 +3,7 @@
 #define VAL_SETUP_H
 
 // The version of Vita Auto Launcher that is built into PS5ita.
-#define VAL_VERSION "1.4.0"
+#define VAL_VERSION "1.5.0"
 
 enum { VAL_NONE, VAL_OTHER_VERSION, VAL_CURRENT, VAL_NEWER };
 

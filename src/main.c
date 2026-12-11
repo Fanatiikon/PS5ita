@@ -3151,8 +3151,8 @@ static void shot_label(int middle, int y, unsigned color, int size, const char *
 }
 
 // A picture we draw into instead of the screen. Finish with save_canvas.
-static vita2d_texture *start_canvas(void) {
-    vita2d_texture *canvas = vita2d_create_empty_texture_rendertarget(VALMENU_W, VALMENU_H,
+static vita2d_texture *start_canvas_sized(int w, int h) {
+    vita2d_texture *canvas = vita2d_create_empty_texture_rendertarget(w, h,
                                                                      SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
     if (!canvas)
         return NULL;
@@ -3161,6 +3161,10 @@ static vita2d_texture *start_canvas(void) {
     vita2d_start_drawing_advanced(canvas, 0);
     vita2d_clear_screen();
     return canvas;
+}
+
+static vita2d_texture *start_canvas(void) {
+    return start_canvas_sized(VALMENU_W, VALMENU_H);
 }
 
 // Writes it to a file, after the header if there is one, and lets it go.
@@ -3182,6 +3186,34 @@ static void save_canvas(vita2d_texture *canvas, const char *path, const void *he
             free(copy);
         }
         sceIoClose(fd);
+    }
+    vita2d_free_texture(canvas);
+}
+
+// "Are you sure?" for the pause menu, in the language in use: how bright each pixel is.
+static void save_sure_picture(void) {
+    vita2d_texture *canvas = start_canvas();     // vita2d always draws in 960x544: we use its top left corner
+    if (!canvas)
+        return;
+    shot_label(VALSURE_W / 2, 63, WHITE, 30, tr("Close this game?"), VALSURE_W - 30);
+    shot_label(VALSURE_W / 2, 106, WHITE, 16, tr("Anything you haven't saved will be lost."), VALSURE_W - 30);
+    shot_label(118, 172, WHITE, 22, tr("X: close it"), 184);       // inside the two choices
+    shot_label(322, 172, WHITE, 22, tr("O: go back"), 184);
+    vita2d_end_drawing();
+    vita2d_wait_rendering_done();
+    const uint8_t *pixels = vita2d_texture_get_datap(canvas);
+    int stride = vita2d_texture_get_stride(canvas);
+    uint8_t *gray = malloc(VALSURE_W * VALSURE_H);
+    if (gray) {
+        for (int y = 0; y < VALSURE_H; y++)
+            for (int x = 0; x < VALSURE_W; x++)
+                gray[y * VALSURE_W + x] = pixels[y * stride + x * 4];       // red: it is all white
+        SceUID fd = sceIoOpen(VALSURE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0) {
+            sceIoWrite(fd, gray, VALSURE_W * VALSURE_H);
+            sceIoClose(fd);
+        }
+        free(gray);
     }
     vita2d_free_texture(canvas);
 }
@@ -3306,15 +3338,15 @@ static void save_menu_picture(int playing_now) {
         return;
     draw_scaled(tex_startup, 0, 0, VALMENU_W, VALMENU_H, 255);
     vita2d_draw_rectangle(0, 0, VALMENU_W, VALMENU_H, RGBA8(0, 0, 0, 90));
-    shot_label(480, 66, WHITE, 34, "Game paused", 800);
+    shot_label(480, 66, WHITE, 34, tr("Game paused"), 800);
     shot_label(480, 104, GREY, 20, games[playing_now].title, 700);
     for (int i = 0; i < 2; i++) {
         ValMenuBox b = head.box[i];
         draw_scaled(tex_play, b.x, b.y, b.w, b.h, 255);
-        shot_label(b.x + b.w / 2, b.y + 37, WHITE, 22, i ? "Close game" : "Resume game", b.w - 20);
+        shot_label(b.x + b.w / 2, b.y + 37, WHITE, 22, i ? tr("Close game") : tr("Resume game"), b.w - 20);
     }
     if (head.count)
-        text(SHOT_X, 258, GREY, 20, "Switch to");
+        text(SHOT_X, 258, GREY, 20, tr("Switch to"));
     for (unsigned int i = 0; i < head.count; i++) {
         Game *other = &games[shown[i]];
         int x = SHOT_X + i * SHOT_STEP;
@@ -3324,8 +3356,9 @@ static void save_menu_picture(int playing_now) {
             vita2d_draw_rectangle(x, SHOT_Y, SHOT_COVER, SHOT_COVER, RGBA8(40, 46, 66, 255));
         shot_label(x + SHOT_COVER / 2, SHOT_Y + SHOT_COVER + 30, WHITE, 16, other->title, SHOT_COVER + 12);
     }
-    shot_label(480, 520, GREY, 17, "X: choose     O: resume", 800);
+    shot_label(480, 520, GREY, 17, tr("X: choose     O: resume"), 800);
     save_canvas(canvas, VALMENU_PATH, &head, sizeof(head));
+    save_sure_picture();
 }
 
 // Asks about closing whatever else is open, before anything else happens. Returns how long

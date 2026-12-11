@@ -14,6 +14,14 @@
 // of black while the app it starts is loading. It is used once, then deleted.
 #define VALCOVER_PICTURE "ux0:data/VitaAutoLauncher/cover.bin"
 
+// A launcher may also write "are you sure?" in its own words (and language): one byte per
+// pixel, how bright, VALSURE_W x VALSURE_H. It is only used together with the menu picture
+// above. The two choices sit at y 142 to 188: close it on the left (x 20 to 216), go back on
+// the right (x 224 to 420).
+#define VALSURE_PATH "ux0:data/VitaAutoLauncher/sure.bin"
+#define VALSURE_W    440
+#define VALSURE_H    220
+
 typedef struct {
     unsigned short x, y, w, h;
 } ValMenuBox;
