@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "cover.h"
+#include "valmenu.h"
 #include "val_setup.h"
 #include "sound.h"
 #include "touch.h"
@@ -2871,11 +2872,215 @@ static int close_others(const char *starting) {
     return 1;
 }
 
+// ---------------------------------------------------------------- the pause menu's picture
+
+// A big game closes us, so Vita Auto Launcher's plugin shows the pause menu without us.
+// We draw it ahead of time, with the games you played last, and it only has to add the
+// frame round what is selected.
+#define SHOT_COVER 150
+#define SHOT_STEP  172
+#define SHOT_X     61
+#define SHOT_Y     282
+
+static void shot_label(int middle, int y, unsigned color, int size, const char *s, int room) {
+    char fits[64];
+    snprintf(fits, sizeof(fits), "%s", s);
+    vita2d_font *f = font_for(size);
+    for (int n = strlen(fits); n > 1 && vita2d_font_text_width(f, size, fits) > room; n--) {
+        while (n > 1 && (fits[n - 1] & 0xC0) == 0x80)       // not in the middle of a letter
+            n--;
+        snprintf(fits + n - 1, sizeof(fits) - n + 1, "...");
+    }
+    text(middle - vita2d_font_text_width(f, size, fits) / 2, y, color, size, fits);
+}
+
+// A picture we draw into instead of the screen. Finish with save_canvas.
+static vita2d_texture *start_canvas(void) {
+    vita2d_texture *canvas = vita2d_create_empty_texture_rendertarget(VALMENU_W, VALMENU_H,
+                                                                     SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
+    if (!canvas)
+        return NULL;
+    vita2d_wait_rendering_done();
+    vita2d_pool_reset();
+    vita2d_start_drawing_advanced(canvas, 0);
+    vita2d_clear_screen();
+    return canvas;
+}
+
+// Writes it to a file, after the header if there is one, and lets it go.
+static void save_canvas(vita2d_texture *canvas, const char *path, const void *head, int head_size) {
+    vita2d_end_drawing();
+    vita2d_wait_rendering_done();
+    SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd >= 0) {
+        const uint8_t *pixels = vita2d_texture_get_datap(canvas);
+        int stride = vita2d_texture_get_stride(canvas);
+        // through a buffer: reading the picture's own memory a little at a time is slow
+        uint8_t *copy = malloc(VALMENU_W * VALMENU_H * 4);
+        if (copy) {
+            for (int y = 0; y < VALMENU_H; y++)
+                memcpy(copy + y * VALMENU_W * 4, pixels + y * stride, VALMENU_W * 4);
+            if (head_size)
+                sceIoWrite(fd, head, head_size);
+            sceIoWrite(fd, copy, VALMENU_W * VALMENU_H * 4);
+            free(copy);
+        }
+        sceIoClose(fd);
+    }
+    vita2d_free_texture(canvas);
+}
+
+// ---------------------------------------------------------------- starting a game
+
+// The chosen tile grows until you are inside it, where it turns into the game's own
+// background and logo. The same picture then stays up while the game loads.
+#define LAUNCH_FRAMES 40        // from pressing the button to starting the game
+#define LAUNCH_GROW   32        // of which the tile is growing; then the picture holds
+
+static struct {
+    int game;                   // whose artwork is here, plus one
+    vita2d_texture *back, *name;
+} opening;
+
+static void drop_opening_art(void) {
+    if (!opening.game)
+        return;
+    vita2d_wait_rendering_done();
+    if (opening.back)
+        vita2d_free_texture(opening.back);
+    if (opening.name)
+        vita2d_free_texture(opening.name);
+    opening.back = opening.name = NULL;
+    opening.game = 0;
+}
+
+static void load_opening_art(int g) {
+    if (opening.game == g + 1)
+        return;
+    drop_opening_art();
+    opening.game = g + 1;
+    Image img;
+    if (games[g].is_store || !load_cached("backgrounds960", games[g].id, &img))
+        return;
+    opening.back = to_texture(&img);
+    free(img.file);
+    if (load_cached("logos_processed", games[g].id, &img)) {
+        opening.name = to_texture(&img);
+        free(img.file);
+    }
+}
+
+// zoom 1 is the picture as it stays; a little more is on the way there. Without a
+// background it is just black.
+static void draw_opening_art(unsigned alpha, float zoom) {
+    if (!opening.back) {
+        vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, alpha));
+        return;
+    }
+    draw_scaled(opening.back, 480 - 480 * zoom, 272 - 272 * zoom, 960 * zoom, 544 * zoom, alpha);
+    if (opening.name) {
+        float w = vita2d_texture_get_width(opening.name), h = vita2d_texture_get_height(opening.name);
+        float k = (460 / w < 200 / h ? 460 / w : 200 / h) * zoom;
+        draw_scaled(opening.name, 480 - w * k / 2, 272 - h * k / 2, w * k, h * k, alpha);
+    }
+}
+
+// Drawn over everything else while a game is being started.
+static void draw_opening(int left, int g, int from_library) {
+    if (!left) {
+        drop_opening_art();
+        return;
+    }
+    load_opening_art(g);
+    float t = (float)(LAUNCH_FRAMES - left) / LAUNCH_GROW;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    float e = t * t * (3 - 2 * t);              // gently off, gently in
+    float x = SEL_X, y = SEL_Y, size = SEL_SIZE;
+    if (from_library) {
+        x = GRID_X + (lib.sel % GRID_COLS) * GRID_STEP;
+        y = GRID_Y + (lib.sel / GRID_COLS - lib.scroll) * GRID_STEP;
+        size = GRID_SIZE;
+    }
+    // to a square wider than the screen, in the middle of it
+    x += (-80 - x) * e;
+    y += (-288 - y) * e;
+    size += (1120 - size) * e;
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, (unsigned)(255 * e)));
+    if (games[g].cover)
+        draw_scaled(games[g].cover, x, y, size, size, 255);
+    float show = (t - 0.4f) / 0.6f;
+    if (show > 0)
+        draw_opening_art((unsigned)(255 * (show > 1 ? 1 : show)), 1.0f + 0.12f * (1 - e));
+}
+
+// What is shown while the game loads, for Vita Auto Launcher's plugin to put up. Without
+// a background the screen is simply black.
+static void save_loading_picture(int g) {
+    sceIoRemove(VALCOVER_PICTURE);
+    if (!cover_installed())
+        return;
+    load_opening_art(g);
+    vita2d_texture *canvas = opening.back ? start_canvas() : NULL;
+    if (canvas) {
+        draw_opening_art(255, 1.0f);
+        save_canvas(canvas, VALCOVER_PICTURE, NULL, 0);
+    }
+}
+
+static void save_menu_picture(int playing_now) {
+    if (!font || !cover_installed())
+        return;
+    ValMenuHeader head = { VALMENU_MAGIC };
+    snprintf(head.game, sizeof(head.game), "%.9s", games[playing_now].id);
+    head.box[0] = (ValMenuBox){ 205, 140, 260, 58 };
+    head.box[1] = (ValMenuBox){ 495, 140, 260, 58 };
+    int shown[VALMENU_GAMES];
+    for (int i = 0; i < game_count && head.count < VALMENU_GAMES; i++) {    // they are in the order played
+        if (i == playing_now || games[i].is_store || games[i].is_library || games[i].hidden)
+            continue;
+        cover_now(&games[i]);
+        shown[head.count] = i;
+        snprintf(head.ids[head.count], sizeof(head.ids[0]), "%.9s", games[i].id);
+        head.box[2 + head.count] = (ValMenuBox){ SHOT_X + head.count * SHOT_STEP, SHOT_Y, SHOT_COVER, SHOT_COVER };
+        head.count++;
+    }
+
+    vita2d_texture *canvas = start_canvas();
+    if (!canvas)
+        return;
+    draw_scaled(tex_startup, 0, 0, VALMENU_W, VALMENU_H, 255);
+    vita2d_draw_rectangle(0, 0, VALMENU_W, VALMENU_H, RGBA8(0, 0, 0, 90));
+    shot_label(480, 66, WHITE, 34, "Game paused", 800);
+    shot_label(480, 104, GREY, 20, games[playing_now].title, 700);
+    for (int i = 0; i < 2; i++) {
+        ValMenuBox b = head.box[i];
+        draw_scaled(tex_play, b.x, b.y, b.w, b.h, 255);
+        shot_label(b.x + b.w / 2, b.y + 37, WHITE, 22, i ? "Close game" : "Resume game", b.w - 20);
+    }
+    if (head.count)
+        text(SHOT_X, 258, GREY, 20, "Switch to");
+    for (unsigned int i = 0; i < head.count; i++) {
+        Game *other = &games[shown[i]];
+        int x = SHOT_X + i * SHOT_STEP;
+        if (other->cover)
+            draw_scaled(other->cover, x, SHOT_Y, SHOT_COVER, SHOT_COVER, 255);
+        else
+            vita2d_draw_rectangle(x, SHOT_Y, SHOT_COVER, SHOT_COVER, RGBA8(40, 46, 66, 255));
+        shot_label(x + SHOT_COVER / 2, SHOT_Y + SHOT_COVER + 30, WHITE, 16, other->title, SHOT_COVER + 12);
+    }
+    shot_label(480, 520, GREY, 17, "X: choose     O: resume", 800);
+    save_canvas(canvas, VALMENU_PATH, &head, sizeof(head));
+}
+
+// Asks about closing whatever else is open, before anything else happens. Returns how long
+// the opening animation should run: not at all if the answer was no.
+static int ready_to_start(int g) {
+    return close_others(games[g].id) ? LAUNCH_FRAMES : 0;
+}
+
 static void launch(int g) {
     char uri[48];
     snprintf(uri, sizeof(uri), "psgm:play?titleid=%s", games[g].id);
-    if (!close_others(games[g].id))
-        return;
     if (!games[g].is_store)
         note_played(games[g].id);
     if (games[g].hidden) {              // played again: back on the home row
@@ -2891,11 +3096,15 @@ static void launch(int g) {
         sceIoWrite(told, games[g].id, strlen(games[g].id));
         sceIoClose(told);
     }
+    if (!games[g].is_store)
+        save_menu_picture(g);
     // With VAL's kernel plugin installed, the screen stays black instead of showing
     // LiveArea until the game draws. Without the plugin these calls do nothing.
     SceIoStat no_cover;
     if (sceIoGetstat("ux0:data/VitaAutoLauncher/nocover", &no_cover) < 0) {
-        if (cover_show(5000) >= VALCOVER_VERSION && is_open(games[g].id))
+        if (!is_open(games[g].id))
+            save_loading_picture(g);
+        if (cover_show(5000) >= 2 && is_open(games[g].id))     // 2: the first with Resume
             valCoverResume();       // it is back at once: keep LiveArea hidden a moment longer
     }
     // We are a system app: the game starts and we are paused behind it.
@@ -3323,7 +3532,7 @@ int main(void) {
             request_art(view[selected]);
             sound_play(&snd_enter);
             launch_game = found;
-            launch_in = 15;
+            launch_in = ready_to_start(launch_game);
         }
 
         if (menu_open) {
@@ -3396,7 +3605,7 @@ int main(void) {
                 if (menu_row == 0) {
                     sound_play(&snd_enter);
                     launch_game = menu_game;
-                    launch_in = 15;
+                    launch_in = ready_to_start(launch_game);
                 } else if (menu_row == 1) {
                     sound_play(&snd_enter);
                     games[menu_game].favorite = !games[menu_game].favorite;
@@ -3454,14 +3663,14 @@ int main(void) {
             } else if (what == LIB_PLAY) {
                 sound_play(&snd_enter);
                 launch_game = lib.list[lib.sel];
-                launch_in = 15;
+                launch_in = ready_to_start(launch_game);
             } else if (what == LIB_OPTIONS) {
                 menu_game = lib.list[lib.sel];
                 menu_open = 1;
                 menu_row = 0;
                 sound_play(&snd_enter);
             }
-            if (launch_in && (launch_in = launch_in > ticks ? launch_in - ticks : 0) == 0) {
+            if (launch_in && (launch_in = launch_in > 2 && ticks > 1 ? launch_in - 2 : launch_in - 1) == 0) {
                 save_resume(tab, 1, 0, games[launch_game].id);
                 launch(launch_game);
             }
@@ -3470,6 +3679,7 @@ int main(void) {
             draw_library();
             if (menu_open)
                 draw_menu(&games[menu_game], menu_row);
+            draw_opening(launch_in, launch_game, 1);
             panels_draw();
             vita2d_end_drawing();
             vita2d_swap_buffers();
@@ -3635,9 +3845,9 @@ int main(void) {
         } else if ((pressed & SCE_CTRL_CROSS) && view_count && item(selected)->id[0]) {
             sound_play(&snd_enter);
             launch_game = view[selected];
-            launch_in = 15;               // let the sound be heard first
+            launch_in = ready_to_start(launch_game);
         }
-        if (launch_in && (launch_in = launch_in > ticks ? launch_in - ticks : 0) == 0) {
+        if (launch_in && (launch_in = launch_in > 2 && ticks > 1 ? launch_in - 2 : launch_in - 1) == 0) {
             save_resume(tab, 0, 0, games[launch_game].id);
             launch(launch_game);
         }
@@ -3819,6 +4029,7 @@ int main(void) {
         cards_draw(cards_game);
         if (menu_open)
             draw_menu(&games[menu_game], menu_row);
+        draw_opening(launch_in, launch_game, 0);
         panels_draw();
 
         vita2d_end_drawing();
