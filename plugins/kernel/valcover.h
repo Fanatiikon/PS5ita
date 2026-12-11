@@ -2,12 +2,13 @@
 
 // valCoverSetShell and valCoverShow return this. Older plugins return 0, and don't have
 // valCoverResume or valCoverPsTwice: calling those there crashes.
-#define VALCOVER_VERSION 6
+#define VALCOVER_VERSION 7
 #define VALCOVER_HAS_PS_TWICE 2     // from this version on
 #define VALCOVER_HAS_MENU     3
 #define VALCOVER_HAS_PS_HELD  4
 #define VALCOVER_HAS_FRONT    5
 #define VALCOVER_HAS_START_PS 6
+#define VALCOVER_HAS_AGAIN    7
 
 // what valCoverMenuResult returns
 enum { VALCOVER_MENU_WAITING, VALCOVER_MENU_RESUME, VALCOVER_MENU_CLOSE, VALCOVER_MENU_GONE,
@@ -40,4 +41,8 @@ int valCoverMenuResult(void);
 // being called, every few hundredths of a second, presses are the caller's own.
 int valCoverPsHeld(void);
 // Cover as soon as the app with this process ID ends. 0 stops watching.
+// An app closed at once and is being started again: cover until it is on screen, with the
+// loading picture if there is a recent one. Returns whether the picture is used.
+int valCoverAgain(void);
+
 int valCoverWatch(int pid);

@@ -11,6 +11,14 @@ const char *language_name(int lang) {
 // English, Spanish, Portuguese, German, Italian, Polish
 static const char *const TEXT[][LANG_COUNT] = {
     { "Favorites", "Favoritos", "Favoritos", "Favoriten", "Preferiti", "Ulubione" },
+    { "Games", "Juegos", "Jogos", "Spiele", "Giochi", "Gry" },
+    { "Closing...", "Cerrando...", "A fechar...", "Wird geschlossen...", "Chiusura...", "Zamykanie..." },
+    { "Homebrew", "Homebrew", "Homebrew", "Homebrew", "Homebrew", "Homebrew" },
+    { "Category tabs", "Pestañas por categoría", "Abas por categoria", "Kategorie-Tabs", "Schede per categoria", "Karty kategorii" },
+    { "Separate games, homebrew and PSP", "Separa juegos, homebrew y PSP", "Separa jogos, homebrew e PSP", "Spiele, Homebrew und PSP trennen", "Separa giochi, homebrew e PSP", "Oddziel gry, homebrew i PSP" },
+    { "Move to Games", "Mover a Juegos", "Mover para Jogos", "Zu Spielen verschieben", "Sposta in Giochi", "Przenieś do Gry" },
+    { "Move to Homebrew", "Mover a Homebrew", "Mover para Homebrew", "Zu Homebrew verschieben", "Sposta in Homebrew", "Przenieś do Homebrew" },
+    { "Move to PSP", "Mover a PSP", "Mover para PSP", "Zu PSP verschieben", "Sposta in PSP", "Przenieś do PSP" },
     { "Home", "Inicio", "Início", "Start", "Home", "Ekran główny" },
     { "Sound", "Sonido", "Som", "Ton", "Audio", "Dźwięk" },
     { "Volume", "Volumen", "Volume", "Lautstärke", "Volume", "Głośność" },

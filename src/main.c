@@ -42,6 +42,7 @@ unsigned int _newlib_heap_size_user = 28 * 1024 * 1024;
 #define MAX_RECENT   64
 #define FAVORITE_LIST "ux0:data/PS5ita/favorites.txt"              // title IDs, one per line
 #define HIDDEN_LIST   "ux0:data/PS5ita/hidden.txt"                 // left off the home row until played
+#define KIND_LIST     "ux0:data/PS5ita/categories.txt"             // apps moved to another tab
 #define PLAY_TIMES    "ux0:data/PS5ita/playtime.txt"               // title ID, seconds played, day last played
 #define MAX_GAMES    256
 #define MAX_COVERS   40           // covers kept in memory at once
@@ -76,7 +77,11 @@ typedef struct {
     int deleted;             // removed from the Vita since we started: not shown any more
     int hidden;              // not on the home row until it is played again
     int running;             // it is open right now
+    int kind, usual_kind;    // KIND_..., as chosen and as it looked when found
 } Game;
+
+// The tabs they can be sorted into
+enum { KIND_GAME, KIND_HOMEBREW, KIND_PSP };
 
 static Game games[MAX_GAMES + 1];
 static int game_count;
@@ -531,44 +536,108 @@ static void order_by_recent(void) {
     }
 }
 
+// Games from Sony have IDs starting PCS. PSP games made into bubbles say what to boot in a
+// file of their own. Everything else is homebrew.
+static int kind_of(const char *id) {
+    if (strncmp(id, "PCS", 3) == 0)
+        return KIND_GAME;
+    char path[64];
+    SceIoStat st;
+    if (strncmp(id, "PSPEMU", 6) == 0)
+        return KIND_PSP;
+    snprintf(path, sizeof(path), "ux0:app/%.9s/data/boot.bin", id);
+    if (sceIoGetstat(path, &st) >= 0)
+        return KIND_PSP;
+    snprintf(path, sizeof(path), "ux0:app/%.9s/data/boot.inf", id);
+    return sceIoGetstat(path, &st) >= 0 ? KIND_PSP : KIND_HOMEBREW;
+}
+
+// Fills in the game installed under this name. 0 if it isn't one we list.
+static int read_game(const char *id, Game *g) {
+    if (strlen(id) != 9 || strcmp(id, SELF_ID) == 0)
+        return 0;
+    char path[160];
+    snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", id);
+    int size = 0;
+    uint8_t *sfo = read_file(path, &size);
+    if (!sfo)
+        return 0;
+    memset(g, 0, sizeof(*g));
+    snprintf(g->id, sizeof(g->id), "%.9s", id);
+    g->kind = g->usual_kind = kind_of(g->id);
+    char category[8] = "";
+    read_sfo_string(sfo, size, "CATEGORY", category, sizeof(category));
+    if (!read_sfo_string(sfo, size, "TITLE", g->title, sizeof(g->title)))
+        snprintf(g->title, sizeof(g->title), "%s", g->id);
+    free(sfo);
+    for (char *c = g->title; *c; c++)
+        if (*c == '\n' || *c == '\r')
+            *c = ' ';
+    return category[0] == 0 || strncmp(category, "gd", 2) == 0;
+}
+
 static void find_games(void) {
     SceUID dir = sceIoDopen("ux0:app");
     if (dir < 0)
         return;
     SceIoDirent entry;
     memset(&entry, 0, sizeof(entry));
-    while (sceIoDread(dir, &entry) > 0 && game_count < MAX_GAMES - 1) {
-        if (strlen(entry.d_name) != 9 || strcmp(entry.d_name, SELF_ID) == 0)
-            continue;
-        char path[160];
-        snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", entry.d_name);
-        int size = 0;
-        uint8_t *sfo = read_file(path, &size);
-        if (!sfo)
-            continue;
-        Game *g = &games[game_count];
-        memset(g, 0, sizeof(*g));
-        snprintf(g->id, sizeof(g->id), "%.9s", entry.d_name);
-        char category[8] = "";
-        read_sfo_string(sfo, size, "CATEGORY", category, sizeof(category));
-        if (!read_sfo_string(sfo, size, "TITLE", g->title, sizeof(g->title)))
-            snprintf(g->title, sizeof(g->title), "%s", g->id);
-        free(sfo);
-        for (char *c = g->title; *c; c++)
-            if (*c == '\n' || *c == '\r')
-                *c = ' ';
-        if (category[0] == 0 || strncmp(category, "gd", 2) == 0)
+    while (sceIoDread(dir, &entry) > 0 && game_count < MAX_GAMES - 1)
+        if (read_game(entry.d_name, &games[game_count]))
             game_count++;
-    }
     sceIoDclose(dir);
     qsort(games, game_count, sizeof(Game), by_title);
     order_by_recent();
     add_store_tile();
 }
 
+static int has_cover_art(const char *id);
+
+// Looks again for games installed or removed since, while we were away. New ones go to
+// the front. Returns whether anything changed.
+static int refresh_games(void) {
+    int changed = 0;
+    for (int i = 0; i < game_count; i++) {
+        if (games[i].is_store)
+            continue;
+        char path[160];
+        snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", games[i].id);
+        SceIoStat st;
+        int gone = sceIoGetstat(path, &st) < 0;
+        if (gone != !!games[i].deleted) {
+            games[i].deleted = gone;
+            changed = 1;
+        }
+    }
+    SceUID dir = sceIoDopen("ux0:app");
+    if (dir < 0)
+        return changed;
+    SceIoDirent entry;
+    memset(&entry, 0, sizeof(entry));
+    while (sceIoDread(dir, &entry) > 0 && game_count < MAX_GAMES - 1) {
+        int known = 0;
+        for (int i = 0; i < game_count && !known; i++)
+            known = strcmp(games[i].id, entry.d_name) == 0;
+        Game new_game;
+        if (known || !read_game(entry.d_name, &new_game))
+            continue;
+        games[game_count] = new_game;
+        game_count++;
+        int first = games[0].is_store ? 1 : 0;
+        move_game(game_count - 1, first);
+        if (!has_cover_art(new_game.id))
+            artwork_request(new_game.id, new_game.title, 0);
+        changed = 1;
+    }
+    sceIoDclose(dir);
+    return changed;
+}
+
 // ---------------------------------------------------------------- tabs and favorites
 
-enum { TAB_FAVORITES, TAB_VITA };
+enum { TAB_FAVORITES, TAB_VITA, TAB_GAMES, TAB_HOMEBREW, TAB_PSP, TAB_COUNT };
+static const char *TAB_NAMES[TAB_COUNT] = { "Favorites", "PS Vita", "Games", "Homebrew", "PSP" };
+static int category_tabs = 0;    // Settings > Library: also Games, Homebrew and PSP
 
 static int view[MAX_GAMES + 1];  // which games the current tab shows, as indexes into games[]
 static int view_count;
@@ -582,6 +651,40 @@ static Game *item(int i) {
     return &games[view[i]];
 }
 
+// Which tabs there are, in the order they are shown. PSP only if there is something in it.
+static int shown_tabs(int *list) {
+    int n = 0;
+    list[n++] = TAB_FAVORITES;
+    list[n++] = TAB_VITA;
+    if (!category_tabs)
+        return n;
+    list[n++] = TAB_GAMES;
+    list[n++] = TAB_HOMEBREW;
+    for (int i = 0; i < game_count; i++)
+        if (!games[i].is_store && !games[i].deleted && games[i].kind == KIND_PSP) {
+            list[n++] = TAB_PSP;
+            break;
+        }
+    return n;
+}
+
+static int tab_shown(int tab) {
+    int list[TAB_COUNT], n = shown_tabs(list);
+    for (int i = 0; i < n; i++)
+        if (list[i] == tab)
+            return 1;
+    return 0;
+}
+
+// The tab to the left (-1) or right (1) of this one, or this one at the end.
+static int next_tab(int tab, int way) {
+    int list[TAB_COUNT], n = shown_tabs(list);
+    for (int i = 0; i < n; i++)
+        if (list[i] == tab)
+            return i + way >= 0 && i + way < n ? list[i + way] : tab;
+    return TAB_VITA;
+}
+
 static void build_view(int tab) {
     view_count = 0;
     int limit = HOME_LIMITS[home_limit], shown_games = 0;
@@ -590,6 +693,9 @@ static void build_view(int tab) {
             continue;
         if (tab == TAB_FAVORITES) {
             if (games[i].favorite)
+                view[view_count++] = i;
+        } else if (tab != TAB_VITA) {
+            if (!games[i].is_store && !games[i].hidden && games[i].kind == tab - TAB_GAMES + KIND_GAME)
                 view[view_count++] = i;
         } else if (!games[i].hidden && (games[i].is_store || !limit || shown_games++ < limit)) {
             view[view_count++] = i;
@@ -618,6 +724,32 @@ static void save_favorites(void) {
         if (games[i].favorite) {
             sceIoWrite(fd, games[i].id, 9);
             sceIoWrite(fd, "\n", 1);
+        }
+    }
+    sceIoClose(fd);
+}
+
+static void load_kinds(void) {
+    int size = 0;
+    char *data = read_file(KIND_LIST, &size);
+    for (int at = 0; data && at + 11 <= size; at += 12)
+        for (int i = 0; i < game_count; i++)
+            if (!games[i].is_store && memcmp(games[i].id, data + at, 9) == 0 &&
+                data[at + 10] >= '0' && data[at + 10] <= '0' + KIND_PSP)
+                games[i].kind = data[at + 10] - '0';
+    free(data);
+}
+
+static void save_kinds(void) {
+    sceIoMkdir(DATA_DIR, 0777);
+    SceUID fd = sceIoOpen(KIND_LIST, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    for (int i = 0; i < game_count; i++) {
+        if (!games[i].is_store && games[i].kind != games[i].usual_kind) {
+            char line[16];
+            int n = snprintf(line, sizeof(line), "%.9s %d\n", games[i].id, games[i].kind);
+            sceIoWrite(fd, line, n);
         }
     }
     sceIoClose(fd);
@@ -957,7 +1089,7 @@ static struct {
     char new_since[24];                        // which rows were new when it was opened
 } center;
 // The things on the top bar the cursor can go to. The numbers are the values of on_top.
-enum { TOP_NONE, TOP_SEARCH, TOP_GEAR, TOP_FAVORITES, TOP_VITA, TOP_COUNT };
+enum { TOP_NONE, TOP_SEARCH, TOP_GEAR, TOP_TAB, TOP_COUNT = TOP_TAB + TAB_COUNT };   // TOP_TAB + TAB_...
 static int top_focus;        // which of them has the cursor
 static float bar_zoom;       // 0: cursor on the games, 1: on the top bar, which comes down and grows
 static struct {
@@ -1016,30 +1148,44 @@ static void draw_top_bar(float a, int tab) {
     // spreads out around the centre of the screen and gets bigger.
     float z = bar_zoom, k = 1 + 0.4f * z;
     int size = z > 0.5f ? 28 : 19;
-    const char *names[2] = { tr("Favorites"), "PS Vita" };
-    float big[2] = { 120, 100 }, now_w[2] = { 90, 70 };
-    for (int i = 0; i < 2 && font; i++) {
-        big[i] = vita2d_font_text_width(font_for(28), 28, names[i]);
-        now_w[i] = vita2d_font_text_width(font_for(size), size, names[i]);
+    int list[TAB_COUNT], count = shown_tabs(list);
+    const char *names[TAB_COUNT];
+    float big[TAB_COUNT], now_w[TAB_COUNT], all_big = 0;
+    for (int i = 0; i < count; i++) {
+        names[i] = tr(TAB_NAMES[list[i]]);
+        big[i] = 110;
+        now_w[i] = 80;
+        if (font) {
+            big[i] = vita2d_font_text_width(font_for(28), 28, names[i]);
+            now_w[i] = vita2d_font_text_width(font_for(size), size, names[i]);
+        }
+        all_big += big[i];
     }
-    const float space = 56, group = 92, icons = 76;
-    float left = 480 - (big[0] + space + big[1] + group + icons + 20) / 2;
-    float tab_x[2] = { between(123, left, z), between(238, left + big[0] + space, z) };
-    float first_icon = left + big[0] + space + big[1] + group;
+    // closer together when there are more of them
+    const float space = count > 2 ? 40 : 56, group = count > 2 ? 60 : 92, icons = 76;
+    float wide = all_big + space * (count - 1) + group;
+    float left = 480 - (wide + icons + 20) / 2;
+    float first_icon = left + wide;
     float mid_y = between(32.5f, 88, z);
 
-    for (int i = 0; i < 2; i++) {
-        int id = i ? TOP_VITA : TOP_FAVORITES, current = tab == (i ? TAB_VITA : TAB_FAVORITES);
+    memset(&top_hit[TOP_TAB], 0, TAB_COUNT * sizeof(top_hit[0]));
+    float up_x = 123, down_x = left;
+    for (int i = 0; i < count; i++) {
+        float x = between(count == 2 && i ? 238 : up_x, down_x, z);
+        up_x += (font ? vita2d_font_text_width(font_for(19), 19, names[i]) : 80) + 30;
+        down_x += big[i] + space;
+        int id = TOP_TAB + list[i], current = tab == list[i];
         unsigned color = current ? WHITE : GREY;
         if (top_focus == id) {                  // a white pill behind it
             float r = size * 0.85f;
-            draw_disc(tab_x[i], mid_y, r, WHITE);
-            draw_disc(tab_x[i] + now_w[i], mid_y, r, WHITE);
-            vita2d_draw_rectangle(tab_x[i], mid_y - (int)r, now_w[i], 2 * (int)r, WHITE);
+            draw_disc(x, mid_y, r, WHITE);
+            draw_disc(x + now_w[i], mid_y, r, WHITE);
+            vita2d_draw_rectangle(x, mid_y - (int)r, now_w[i], 2 * (int)r, WHITE);
             color = RGBA8(30, 32, 40, 255);
         }
-        text(tab_x[i], mid_y + size * 0.38f, faded(color, a), size, names[i]);
-        top_hit[id].x = tab_x[i] - 15;
+        if (font)
+            text(x, mid_y + size * 0.38f, faded(color, a), size, names[i]);
+        top_hit[id].x = x - 15;
         top_hit[id].y = mid_y - 28;
         top_hit[id].w = now_w[i] + 30;
         top_hit[id].h = 56;
@@ -1244,22 +1390,37 @@ static void centred_text(int y, unsigned color, int size, const char *s) {
         text(480 - vita2d_font_text_width(font_for(size), size, s) / 2, y, color, size, s);
 }
 
-// a goes from 1 down to 0 as the screen is left.
+// How far along (0 to 1, easing out) something that starts at tick `start` and takes
+// `len` ticks is.
+static float welcome_step(int t, int start, int len) {
+    float p = (t - start) / (float)len;
+    p = p < 0 ? 0 : p > 1 ? 1 : p;
+    return 1 - (1 - p) * (1 - p) * (1 - p);
+}
+
+// a goes from 1 down to 0 as the screen is left. Everything eases in when it comes up: the
+// background first, then the title, the picture, the name and the power button.
 static void draw_welcome(int t, int on_power, float a) {
-    draw_scaled(tex_startup, 0, 0, 960, 544, 255);
+    float e_bg = welcome_step(t, 0, 20), e_title = welcome_step(t, 4, 26);
+    float e_pic = welcome_step(t, 10, 26), e_name = welcome_step(t, 18, 26);
+    float e_power = welcome_step(t, 30, 24);
+    draw_scaled(tex_startup, 0, 0, 960, 544, (unsigned)(255 * e_bg));
     for (int i = 0; i < 40; i++) {        // slowly rising specks
         int x = (i * 233 + 17) % 960 + (int)(6 * sinf(t * 0.02f + i));
         int y = 480 - (i * 97 + t / (2 + i % 3)) % 240;
-        vita2d_draw_fill_circle(x, y, 1 + i % 2, RGBA8(205, 170, 135, (int)(a * (50 + i % 5 * 22))));
+        vita2d_draw_fill_circle(x, y, 1 + i % 2, RGBA8(205, 170, 135, (int)(a * e_bg * (50 + i % 5 * 22))));
     }
-    unsigned alpha = (unsigned)(255 * a);
-    centred_text(95, faded(WHITE, a), 38, tr("Welcome to PS5ita!"));
-    draw_scaled(profile.avatar, 390, 152, 180, 180, alpha);
-    draw_scaled(profile.ring, 386, 148, 188, 188, on_power ? alpha / 3 : alpha);
-    centred_text(364, faded(WHITE, a), 25, shown_name());
+    centred_text(95 + (int)((1 - e_title) * 14), faded(WHITE, a * e_title), 38, tr("Welcome to PS5ita!"));
+    unsigned alpha = (unsigned)(255 * a * e_pic);
+    float grow = 0.88f + 0.12f * e_pic;   // the picture settles into place
+    int pic = (int)(180 * grow), ring = (int)(188 * grow);
+    draw_scaled(profile.avatar, 480 - pic / 2, 242 - pic / 2, pic, pic, alpha);
+    draw_scaled(profile.ring, 480 - ring / 2, 242 - ring / 2, ring, ring, on_power ? alpha / 3 : alpha);
+    centred_text(364 + (int)((1 - e_name) * 10), faded(WHITE, a * e_name), 25, shown_name());
+    unsigned power_alpha = (unsigned)(255 * a * e_power);
     if (on_power)
-        draw_scaled(profile.ring, 448, 463, 64, 64, alpha);
-    draw_scaled(profile.power, 453, 468, 54, 54, alpha);
+        draw_scaled(profile.ring, 448, 463, 64, 64, power_alpha);
+    draw_scaled(profile.power, 453, 468, 54, 54, power_alpha);
 }
 
 // ---------------------------------------------------------------- settings
@@ -1328,7 +1489,8 @@ static struct {
 
 static vita2d_texture *tex_sec[SEC_COUNT], *tex_btn_x, *tex_btn_o;
 
-// Digits, one per line: welcome screen, animated covers, language, games on the home row.
+// Digits, one per line: welcome screen, animated covers, language, games on the home row,
+// category tabs.
 static void load_settings(void) {
     int size = 0;
     char *cfg = read_file(SETTINGS_CFG, &size);
@@ -1340,6 +1502,8 @@ static void load_settings(void) {
         language = cfg[4] - '0';
     if (cfg && size >= 7 && cfg[6] >= '0' && cfg[6] < '0' + LIMIT_CHOICES)
         home_limit = cfg[6] - '0';
+    if (cfg && size >= 9 && (cfg[8] == '0' || cfg[8] == '1'))
+        category_tabs = cfg[8] - '0';
     free(cfg);
 }
 
@@ -1349,7 +1513,8 @@ static void save_settings(void) {
     if (fd < 0)
         return;
     char out[16];
-    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language, home_limit);
+    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language, home_limit,
+                     category_tabs);
     sceIoWrite(fd, out, n);
     sceIoClose(fd);
 }
@@ -1415,7 +1580,8 @@ static int page_rows(void) {
         return VITA_APP_COUNT;
     if (st.section == SEC_VAL)
         return 3;
-    return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
+    return st.section < 0 ? SEC_COUNT
+           : st.section == SEC_PROFILE || st.section == SEC_ARTWORK || st.section == SEC_LIBRARY ? 2 : 1;
 }
 
 static int pick_count(void) {
@@ -1651,7 +1817,12 @@ static int settings_update(unsigned pressed, const Touch *t) {
             return SETTINGS_EDIT_NAME;
         open_picker(PICK_AVATAR);
     } else if (st.section == SEC_LIBRARY) {
-        open_picker(PICK_LIMIT);
+        if (st.row == 0) {
+            open_picker(PICK_LIMIT);
+        } else {
+            category_tabs = !category_tabs;
+            save_settings();
+        }
     } else if (st.section == SEC_ARTWORK) {
         if (st.row == 1)
             return SETTINGS_EDIT_KEY;
@@ -1838,6 +2009,8 @@ static void draw_settings(void) {
     } else if (st.section == SEC_LIBRARY) {
         settings_row_draw(0, tex_sec[SEC_LIBRARY], tr("Games on the home screen"),
                           tr("The rest are in the Game Library"), tr(LIMIT_NAMES[home_limit]));
+        settings_row_draw(1, tex_sec[SEC_LIBRARY], tr("Category tabs"), tr("Separate games, homebrew and PSP"),
+                          tr(category_tabs ? "On" : "Off"));
     } else if (st.section == SEC_ARTWORK) {
         settings_row_draw(0, tex_sec[SEC_ARTWORK], tr("Animated covers"), tr("Moving covers for the game you're on"),
                           tr(animations_on ? "On" : "Off"));
@@ -2063,16 +2236,23 @@ static void draw_center(void) {
 
 // ---------------------------------------------------------------- options menu
 
-#define MENU_ROWS 6
-#define MENU_Y    102
-#define MENU_H    432
+#define MENU_ROWS 6          // the usual most; one more with category tabs on
+#define MENU_H    432        // how tall it is with that many
 #define MENU_STEP 63
+
+enum { ACT_PLAY, ACT_FAVORITE, ACT_HIDE, ACT_ARTWORK, ACT_DELETE, ACT_MOVE, ACT_CLOSE };
+
+// higher up when it has the extra row, to fit on the screen
+static int menu_y(int rows) {
+    return rows > MENU_ROWS ? 24 : 102;
+}
 
 static int menu_confirm;             // the menu is asking "delete this?"
 static const char *menu_note;        // what to say there instead of the warning
+static int menu_top;                 // where the menu starts
 
 static void draw_menu_row(int slot, int on, const char *label) {
-    int y = MENU_Y + 28 + slot * MENU_STEP;
+    int y = menu_top + 28 + slot * MENU_STEP;
     if (on)
         draw_scaled(tex_menu_sel, 364, y, 387, 59, 255);
     text(396, y + 37, on ? WHITE : GREY, 21, tr(label));
@@ -2080,29 +2260,54 @@ static void draw_menu_row(int slot, int on, const char *label) {
 
 static int is_open(const char *id);
 
-// The last row, "Close game", is only there when the game is open.
+// What the menu offers for this game. "Move to ..." is there with category tabs on, and
+// "Close game" only when the game is open.
+static int menu_list(const Game *g, int *acts) {
+    int n = 0;
+    for (int a = ACT_PLAY; a <= ACT_DELETE; a++)
+        acts[n++] = a;
+    if (category_tabs && !g->is_store)
+        acts[n++] = ACT_MOVE;
+    if (is_open(g->id))
+        acts[n++] = ACT_CLOSE;
+    return n;
+}
+
 static int menu_rows(const Game *g) {
-    return is_open(g->id) ? MENU_ROWS : MENU_ROWS - 1;
+    int acts[ACT_CLOSE + 1];
+    return menu_list(g, acts);
+}
+
+// Games to Homebrew to (for a PSP one) PSP, and round again.
+static int next_kind(const Game *g) {
+    if (g->kind == KIND_GAME)
+        return KIND_HOMEBREW;
+    if (g->kind == KIND_HOMEBREW && g->usual_kind == KIND_PSP)
+        return KIND_PSP;
+    return KIND_GAME;
 }
 
 static void draw_menu(const Game *g, int row) {
-    const char *labels[MENU_ROWS] = { "Play", g->favorite ? "Remove from favorites" : "Add to favorites",
-                                      g->hidden ? "Show on home" : "Hide from home",
-                                      "Download artwork", "Delete", "Close game" };
-    int rows = menu_rows(g);
+    static const char *move_to[] = { "Move to Games", "Move to Homebrew", "Move to PSP" };
+    const char *labels[] = { "Play", g->favorite ? "Remove from favorites" : "Add to favorites",
+                             g->hidden ? "Show on home" : "Hide from home",
+                             "Download artwork", "Delete", move_to[next_kind(g)], "Close game" };
+    int acts[ACT_CLOSE + 1];
+    int rows = menu_list(g, acts);
+    menu_top = menu_y(rows);
     vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 120));
-    draw_scaled(tex_menu, 364, MENU_Y, 387, MENU_H - (MENU_ROWS - rows) * MENU_STEP, 255);
+    draw_scaled(tex_menu, 364, menu_top, 387, MENU_H - (MENU_ROWS - rows) * MENU_STEP, 255);
     if (menu_confirm) {
         char name[40];
         snprintf(name, sizeof(name), strlen(g->title) > 28 ? "%.28s..." : "%s", g->title);
-        text(396, MENU_Y + 62, WHITE, 22, name);
-        text(396, MENU_Y + 106, GREY, 17, tr(menu_note ? menu_note : "Delete it from your Vita?"));
+        text(396, menu_top + 62, WHITE, 22, name);
+        text(396, menu_top + 106, GREY, 17, tr(menu_note ? menu_note : "Delete it from your Vita?"));
         draw_menu_row(2, row == 0, "Cancel");
         draw_menu_row(3, row == 1, "Delete");
         return;
     }
     for (int i = 0; i < rows; i++)
-        draw_menu_row(i, i == row, labels[i]);
+        draw_menu_row(i, i == row, labels[acts[i]]);
 }
 
 // Removes an installed app the way VitaShell does. Returns 0 when it is gone.
@@ -2890,6 +3095,21 @@ static int ask_to_close(const char *id, const char *name, int game) {
     }
 }
 
+// Some apps take a while to end (a PSP game, for one). Waits until it has, so that we
+// neither ask again nor draw over it too soon.
+static void wait_until_closed(const char *id, const char *name) {
+    SceUInt64 give_up = sceKernelGetSystemTimeWide() + 12000000;
+    while (is_open(id) && sceKernelGetSystemTimeWide() < give_up) {
+        vita2d_start_drawing();
+        vita2d_clear_screen();
+        middle_text(262, WHITE, 25, name);
+        middle_text(304, GREY, 20, tr("Closing..."));
+        vita2d_end_drawing();
+        vita2d_swap_buffers();
+    }
+    sceKernelDelayThread(300000);       // and a moment for the Vita to settle
+}
+
 // Because we stay open, other apps can be left open too, and the Vita would then stop to ask
 // about closing them before starting a game. Ask here instead. Returns 0 to not start it.
 static int close_others(const char *starting) {
@@ -2903,7 +3123,7 @@ static int close_others(const char *starting) {
         int result = sceAppMgrDestroyAppByName(id);
         if (result < 0)
             return 1;                   // couldn't: the Vita will ask instead
-        sceKernelDelayThread(700000);   // let the Vita finish closing it
+        wait_until_closed(id, name);
     }
     return 1;
 }
@@ -3228,6 +3448,7 @@ int main(void) {
     find_games();
     load_favorites();
     load_hidden();
+    load_kinds();
     load_play_times();
     notes_start();
     artwork_start();
@@ -3276,7 +3497,7 @@ int main(void) {
     if (load_resume(&back) && !fresh_boot) {
         welcome = 0;
         intro_t = INTRO_END;
-        tab = back.tab == TAB_FAVORITES ? TAB_FAVORITES : TAB_VITA;
+        tab = tab_shown(back.tab) ? back.tab : TAB_VITA;
         build_view(tab);
         selected = tab == TAB_VITA && view_count > 1 ? 1 : 0;
         int on_library_tile = back.from_library || strcmp(back.id, "-") == 0;
@@ -3337,6 +3558,28 @@ int main(void) {
         // How long we were really gone. Starting a game takes us a while too (we draw its
         // pictures first), and that must not look like having been away and come back.
         SceUInt64 away_us = this_frame - (launch_done > last_frame ? launch_done : last_frame);
+        if (away_us > 700000) {             // something may have been installed meanwhile
+            char on[10] = "";
+            if (view_count && !item(selected)->is_library)
+                snprintf(on, sizeof(on), "%.9s", item(selected)->id);
+            if (refresh_games()) {
+                load_favorites();
+                load_hidden();
+                load_kinds();
+                lib.open = 0;               // the games may have changed places
+                menu_open = 0;
+                cards_close();
+                build_view(tab);
+                selected = view_count > 1 ? 1 : 0;
+                for (int i = 0; i < view_count; i++)
+                    if (on[0] && strcmp(item(i)->id, on) == 0)
+                        selected = i;
+                scroll = selected;
+                shown = -1;
+                if (view_count)
+                    request_art(view[selected]);
+            }
+        }
         if (away_with[0] && away_us > 700000) {
             full_speed(1);
             int first = game_count && games[0].is_store ? 1 : 0;
@@ -3472,6 +3715,8 @@ int main(void) {
             if (go != CC_STAY) {                        // leave whatever screen is underneath
                 if (in_settings) {
                     in_settings = update_open = 0;
+                    if (!tab_shown(tab))
+                        tab = TAB_VITA;
                     build_view(tab);
                     if (selected >= view_count)
                         selected = view_count ? view_count - 1 : 0;
@@ -3516,6 +3761,8 @@ int main(void) {
             }
             if (what == SETTINGS_CLOSE) {
                 in_settings = 0;
+                if (!tab_shown(tab))
+                    tab = TAB_VITA;
                 build_view(tab);
                 if (selected >= view_count)
                     selected = view_count ? view_count - 1 : 0;
@@ -3601,11 +3848,11 @@ int main(void) {
         if (menu_open) {
             if (touch.tap) {
                 int rows = menu_rows(&games[menu_game]);
-                if (touch_in(&touch, 364, MENU_Y, 387, MENU_H - (MENU_ROWS - rows) * MENU_STEP)) {
+                if (touch_in(&touch, 364, menu_y(rows), 387, MENU_H - (MENU_ROWS - rows) * MENU_STEP)) {
                     for (int i = 0; i < rows; i++) {
                         if (menu_confirm && (i < 2 || i > 3))
                             continue;
-                        if (touch_in(&touch, 364, MENU_Y + 28 + i * MENU_STEP, 387, 59)) {
+                        if (touch_in(&touch, 364, menu_y(rows) + 28 + i * MENU_STEP, 387, 59)) {
                             menu_row = menu_confirm ? i - 2 : i;
                             pressed |= SCE_CTRL_CROSS;
                         }
@@ -3622,6 +3869,9 @@ int main(void) {
                 menu_row++;
                 sound_play(&snd_move);
             }
+            int acts[ACT_CLOSE + 1];
+            int offered = menu_list(&games[menu_game], acts);
+            int act = menu_row < offered ? acts[menu_row] : -1;
             if ((pressed & SCE_CTRL_CROSS) && menu_confirm) {
                 if (menu_row == 0) {
                     menu_open = menu_confirm = 0;
@@ -3658,18 +3908,18 @@ int main(void) {
                             lib_open();
                     }
                 }
-            } else if ((pressed & SCE_CTRL_CROSS) && menu_row == 4) {
+            } else if ((pressed & SCE_CTRL_CROSS) && act == ACT_DELETE) {
                 menu_confirm = 1;
                 menu_note = NULL;
                 menu_row = 0;                 // Cancel is the safe one to start on
                 sound_play(&snd_enter);
             } else if (pressed & SCE_CTRL_CROSS) {
                 menu_open = 0;
-                if (menu_row == 0) {
+                if (act == ACT_PLAY) {
                     sound_play(&snd_enter);
                     launch_game = menu_game;
                     launch_in = ready_to_start(launch_game);
-                } else if (menu_row == 1) {
+                } else if (act == ACT_FAVORITE) {
                     sound_play(&snd_enter);
                     games[menu_game].favorite = !games[menu_game].favorite;
                     save_favorites();
@@ -3681,7 +3931,19 @@ int main(void) {
                         if (view_count)
                             request_art(view[selected]);
                     }
-                } else if (menu_row == 2) {
+                } else if (act == ACT_MOVE) {
+                    sound_play(&snd_enter);
+                    games[menu_game].kind = next_kind(&games[menu_game]);
+                    save_kinds();
+                    if (!tab_shown(tab))
+                        tab = TAB_VITA;
+                    build_view(tab);
+                    if (selected >= view_count)
+                        selected = view_count ? view_count - 1 : 0;
+                    scroll = selected;
+                    if (view_count)
+                        request_art(view[selected]);
+                } else if (act == ACT_HIDE) {
                     sound_play(&snd_enter);
                     games[menu_game].hidden = !games[menu_game].hidden;
                     save_hidden();
@@ -3691,12 +3953,12 @@ int main(void) {
                     scroll = selected;
                     if (view_count)
                         request_art(view[selected]);
-                } else if (menu_row == 3) {
+                } else if (act == ACT_ARTWORK) {
                     sound_play(&snd_enter);
                     artwork_request(games[menu_game].id, games[menu_game].title, 1);
                     if (animations_on)
                         artwork_request_animated(games[menu_game].id, games[menu_game].title, 1);
-                } else if (is_open(games[menu_game].id)) {          // "Close game"
+                } else if (act == ACT_CLOSE) {
                     sound_play(&snd_enter);
                     if (ask_to_close(games[menu_game].id, games[menu_game].title, 1) &&
                         sceAppMgrDestroyAppByName(games[menu_game].id) >= 0) {
@@ -3704,7 +3966,7 @@ int main(void) {
                             playing[0] = 0;
                             save_playing();
                         }
-                        sceKernelDelayThread(700000);   // let the Vita finish closing it
+                        wait_until_closed(games[menu_game].id, games[menu_game].title);
                         cover_hide();                 // Vita Auto Launcher covers the screen
                     }
                 } else {
@@ -3766,6 +4028,7 @@ int main(void) {
             memset(&touch, 0, sizeof(touch));
         }
 
+        int want_tab = -1;          // a tab picked by touch or with the cursor
         // taps on the top bar
         if (touch.tap) {
             int hit = TOP_NONE;
@@ -3773,12 +4036,10 @@ int main(void) {
                 if (touch_in(&touch, top_hit[i].x, top_hit[i].y, top_hit[i].w, top_hit[i].h))
                     hit = i;
             if (hit) {
-                on_top = hit == TOP_FAVORITES || hit == TOP_VITA ? 0 : hit;
+                on_top = hit >= TOP_TAB ? 0 : hit;
                 touch.tap = 0;                      // the tap is used up
-                if (hit == TOP_FAVORITES) {
-                    pressed |= SCE_CTRL_LTRIGGER;
-                } else if (hit == TOP_VITA) {
-                    pressed |= SCE_CTRL_RTRIGGER;
+                if (hit >= TOP_TAB) {
+                    want_tab = hit - TOP_TAB;
                 } else {
                     if (hit == TOP_SEARCH) {
                         search_open();
@@ -3795,9 +4056,12 @@ int main(void) {
         if (!view_count)
             on_play = 0;
 
-        // Up goes to the top bar: the two tabs, search and settings.
-        static const int ORDER[4] = { TOP_FAVORITES, TOP_VITA, TOP_SEARCH, TOP_GEAR };
-        unsigned switch_tab = 0;
+        // Up goes to the top bar: the tabs, search and settings.
+        int order[TAB_COUNT + 2], tabs_there[TAB_COUNT], stops = shown_tabs(tabs_there);
+        for (int i = 0; i < stops; i++)
+            order[i] = TOP_TAB + tabs_there[i];
+        order[stops++] = TOP_SEARCH;
+        order[stops++] = TOP_GEAR;
         if (on_top && (pressed & SCE_CTRL_CROSS)) {
             if (on_top == TOP_SEARCH) {
                 search_open();
@@ -3810,7 +4074,7 @@ int main(void) {
             sound_play(&snd_enter);
             pressed = 0;
         } else if ((pressed & SCE_CTRL_UP) && !on_top && !on_play && !cards.open) {
-            on_top = tab == TAB_FAVORITES ? TOP_FAVORITES : TOP_VITA;
+            on_top = TOP_TAB + tab;
             sound_play(&snd_move);
         } else if (on_top && (pressed & (SCE_CTRL_DOWN | SCE_CTRL_CIRCLE))) {
             on_top = 0;
@@ -3818,20 +4082,18 @@ int main(void) {
             pressed &= ~(SCE_CTRL_DOWN | SCE_CTRL_CIRCLE);
         } else if (on_top && (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) {
             int i = 0;
-            while (i < 3 && ORDER[i] != on_top)
+            while (i < stops - 1 && order[i] != on_top)
                 i++;
             int to = i + ((pressed & SCE_CTRL_RIGHT) ? 1 : -1);
-            if (to >= 0 && to < 4) {
-                on_top = ORDER[to];
-                if (on_top == TOP_FAVORITES)        // moving onto a tab shows it, like on a PS5
-                    switch_tab = SCE_CTRL_LTRIGGER;
-                else if (on_top == TOP_VITA)
-                    switch_tab = SCE_CTRL_RTRIGGER;
+            if (to >= 0 && to < stops) {
+                on_top = order[to];
+                if (on_top >= TOP_TAB)              // moving onto a tab shows it, like on a PS5
+                    want_tab = on_top - TOP_TAB;
                 sound_play(&snd_move);
             }
         }
         if (on_top)
-            pressed = switch_tab;
+            pressed = 0;
 
         // Down goes to the PLAY button, Up or Circle back to the games; moving sideways does too.
         if (!on_top && view_count) {
@@ -3850,9 +4112,13 @@ int main(void) {
         // L and R switch tabs
         int new_tab = tab;
         if (pressed & SCE_CTRL_LTRIGGER)
-            new_tab = TAB_FAVORITES;
+            new_tab = next_tab(tab, -1);
         if (pressed & SCE_CTRL_RTRIGGER)
-            new_tab = TAB_VITA;
+            new_tab = next_tab(tab, 1);
+        if (want_tab >= 0) {
+            new_tab = want_tab;
+            on_play = 0;
+        }
         if (new_tab != tab) {
             tab = new_tab;
             build_view(tab);
