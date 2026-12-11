@@ -395,6 +395,8 @@ static int mix(int from, int to, float t) {
     return from + (int)((to - from) * t);
 }
 
+static float play_lift;         // 0 to 1: how far PLAY and the cards have risen, being selected
+
 // Small beside the PLAY button, or grown into full view over the home screen.
 // g is the selected game, or NULL if it has no cards.
 static void cards_draw(const Game *g) {
@@ -441,7 +443,10 @@ static void cards_draw(const Game *g) {
     static const char *label[3] = { "Time played", "Last played", "Size" };
     int big = a > 0.5f;
     for (int i = 0; i < 3; i++) {
-        int x = mix(SMALL_X(i), CARD_X(i), a), y = mix(SMALL_Y, CARD_Y, a);
+        // one after the other, so it reads as a movement
+        float lift = play_lift * 1.5f - i * 0.25f;
+        lift = lift < 0 ? 0 : lift > 1 ? 1 : lift;
+        int x = mix(SMALL_X(i), CARD_X(i), a), y = mix(SMALL_Y - (int)(12 * lift), CARD_Y, a);
         int w = mix(SMALL_W, CARD_W, a), h = mix(SMALL_H, CARD_H, a);
         if (cards.open && i == cards.sel)       // a white frame around the highlighted one
             vita2d_draw_rectangle(x - 3, y - 3, w + 6, h + 6, RGBA8(255, 255, 255, (int)(255 * a)));

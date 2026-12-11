@@ -21,7 +21,7 @@ target_link_libraries(PS5ita
   SceNet_stub SceNetCtl_stub SceSysmem_stub SceKernelModulemgr_stub SceProcessmgr_stub
   SceDisplay_stub SceGxm_stub ScePgf_stub SceCtrl_stub SceCommonDialog_stub SceSysmodule_stub
   ScePromoterUtil_stub SceAudio_stub SceTouch_stub SceAppMgr_stub SceRtc_stub ScePower_stub SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub
-  SceVshBridge_stub
+  SceVshBridge_stub SceShellSvc_stub
   SceAVConfig_stub SceRegistryMgr_stub
   ${CMAKE_SOURCE_DIR}/lib/libValCover_stub_weak.a
 )

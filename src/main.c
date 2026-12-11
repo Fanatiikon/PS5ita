@@ -14,6 +14,7 @@
 
 #include "cover.h"
 #include "valmenu.h"
+#include "psbutton.h"
 #include "val_setup.h"
 #include "sound.h"
 #include "touch.h"
@@ -1267,6 +1268,22 @@ enum { WELCOME_OFF, WELCOME_FIRST_BOOT, WELCOME_ALWAYS, WELCOME_CHOICES };
 enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_VAL, SEC_UPDATE, SEC_RESTART, SEC_COUNT };
 enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART, PICK_VAL_INSTALL, PICK_VAL_REMOVE, PICK_VAL_COVER, PICK_VAL_UPDATE };
 enum { VAL_IDLE, VAL_INSTALL, VAL_REMOVE, VAL_SWITCH_COVER, VAL_CHECK, VAL_DOWNLOAD };
+// The Vita's own apps we can open. The addresses are the ones the Vita itself lists
+// (tbl_uri in app.db). The full Settings app and Content Manager have none, and asking
+// by title ID is refused (C2-12570-5), even from inside the system.
+static const struct {
+    const char *name, *about, *uri;
+} VITA_APPS[] = {
+    { "Vita settings", "Wi-Fi, Bluetooth, screen and more", "settings_dlg:" },
+    { "Web browser", "The Vita's own browser", "http://www.google.com" },
+    { "Photos", "Your pictures and the camera", "photo:" },
+    { "Music", "Your music", "music:" },
+    { "Videos", "Your videos", "video:" },
+    { "Trophies", "What you have earned", "pstc:" },
+    { "Messages", "PlayStation Network messages", "psnmsg:" },
+};
+#define VITA_APP_COUNT ((int)(sizeof(VITA_APPS) / sizeof(VITA_APPS[0])))
+
 enum { SETTINGS_STAY, SETTINGS_CLOSE, SETTINGS_EDIT_NAME, SETTINGS_VITA, SETTINGS_EDIT_KEY, SETTINGS_UPDATE };
 
 #define MAX_AVATARS  64
@@ -1394,6 +1411,8 @@ static void settings_open(void) {
 }
 
 static int page_rows(void) {
+    if (st.section == SEC_VITA)
+        return VITA_APP_COUNT;
     if (st.section == SEC_VAL)
         return 4;
     return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
@@ -1611,8 +1630,6 @@ static int settings_update(unsigned pressed, const Touch *t) {
         close_picker();
     } else if (st.section < 0) {
         st.section_row = st.row;
-        if (st.row == SEC_VITA)
-            return SETTINGS_VITA;
         if (st.row == SEC_UPDATE)
             return SETTINGS_UPDATE;
         if (st.row == SEC_RESTART) {
@@ -1623,6 +1640,8 @@ static int settings_update(unsigned pressed, const Touch *t) {
             st.section = st.row;
             st.row = 0;
         }
+    } else if (st.section == SEC_VITA) {
+        return SETTINGS_VITA;               // st.row says which one
     } else if (st.section == SEC_PROFILE) {
         if (st.row == 0)
             return SETTINGS_EDIT_NAME;
@@ -1776,7 +1795,7 @@ static void draw_picker(void) {
 
 static void draw_settings(void) {
     static const char *sections[SEC_COUNT] = { "Profile", "Library", "Artwork", "User experience", "Language",
-                                               "Vita settings", "Vita Auto Launcher", "Check for updates", "Restart" };
+                                               "Vita apps", "Vita Auto Launcher", "Check for updates", "Restart" };
     // keep the cursor on screen
     if (st.row < st.first)
         st.first = st.row;
@@ -1797,12 +1816,15 @@ static void draw_settings(void) {
         settings_row_draw(SEC_EXPERIENCE, tex_sec[SEC_EXPERIENCE], tr("User experience"), tr("Profile screen"), NULL);
         settings_row_draw(SEC_LANGUAGE, tex_sec[SEC_LANGUAGE], tr("Language"), tr("The language PS5ita uses."),
                           language_name(language));
-        settings_row_draw(SEC_VITA, tex_settings, tr("Vita settings"), tr("Wi-Fi, Bluetooth, screen and more"), NULL);
+        settings_row_draw(SEC_VITA, tex_settings, tr("Vita apps"), tr("Settings, browser, photos, music and more"), NULL);
         settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "Vita Auto Launcher", tr("Start your Vita straight into PS5ita"),
                           tr(st.val == VAL_NONE ? "Not installed" : st.val == VAL_OTHER_VERSION ? "Update" : "Installed"));
         // an update only replaces the program, so older installs may not have the icon
         settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
         settings_row_draw(SEC_RESTART, profile.power, tr("Restart"), tr("Reboot your Vita"), NULL);
+    } else if (st.section == SEC_VITA) {
+        for (int i = 0; i < VITA_APP_COUNT; i++)
+            settings_row_draw(i, tex_settings, tr(VITA_APPS[i].name), tr(VITA_APPS[i].about), NULL);
     } else if (st.section == SEC_PROFILE) {
         settings_row_draw(0, tex_sec[SEC_PROFILE], tr("Name"), tr("Shown on the profile screen"), shown_name());
         settings_row_draw(1, tex_sec[SEC_PROFILE], tr("Avatar"), tr("Your picture on the profile screen"), NULL);
@@ -2705,9 +2727,9 @@ static void cover_pump(int near) {
     sceKernelSignalSema(cover_wake, 1);
 }
 
-// The Vita's own Settings app. It has its own address; asking for it by title ID gives
-// error C2-12570-5. It is a system app, which Vita Auto Launcher normally ignores, so
-// leave a note asking it to bring us back when Settings is closed.
+// One of the Vita's own apps, by its address (asking by title ID gives error C2-12570-5).
+// They are system apps, which Vita Auto Launcher normally ignores, so leave a note asking
+// it to bring us back when this one is closed.
 // ---------------------------------------------------------------- picking up where you left off
 
 // The Vita can't keep us open beside a game, so we note where you were on the way
@@ -2715,7 +2737,8 @@ static void cover_pump(int near) {
 #define RESUME_CFG DATA_DIR "/resume.cfg"
 
 typedef struct {
-    int tab, from_library, in_settings;
+    int tab, from_library;
+    int in_settings;            // 1: in Settings; 2 and up: on its Vita apps page, at that row + 2
     char id[10];                // the highlighted game; "-" for the Game Library tile
 } Resume;
 
@@ -2750,13 +2773,22 @@ static void cover_now(Game *g) {
     g->cover = make_cover(g->id, g->is_store);
 }
 
-static void open_vita_settings(void) {
+static SceUInt64 launch_done;       // when we last finished asking for something to be started
+
+static void open_vita_app(const char *uri) {
     sceIoMkdir("ux0:data/VitaAutoLauncher", 0777);
     SceUID fd = sceIoOpen(RETURN_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd >= 0)
         sceIoClose(fd);
     sceKernelDelayThread(250000);           // let the sound be heard
-    sceAppMgrLaunchAppByUri(0xFFFFF, "settings_dlg:");
+    SceIoStat st;
+    if (sceIoGetstat("ux0:data/VitaAutoLauncher/nocover", &st) < 0) {
+        sceIoRemove(VALCOVER_PICTURE);      // black, not the last game's artwork
+        cover_show(2000);                   // so LiveArea isn't seen on the way
+    }
+    ps_button_release();
+    sceAppMgrLaunchAppByUri(0xFFFFF, uri);
+    launch_done = sceKernelGetSystemTimeWide();
 }
 
 static char away_with[10];      // the game we started, until we are back from it
@@ -3106,10 +3138,17 @@ static void launch(int g) {
             save_loading_picture(g);
         if (cover_show(5000) >= 2 && is_open(games[g].id))     // 2: the first with Resume
             valCoverResume();       // it is back at once: keep LiveArea hidden a moment longer
+        // Stay on screen until the plugin has our picture (it deletes the file once read),
+        // or there is a moment of black between us and it.
+        SceIoStat unread;
+        for (int i = 0; i < 40 && cover_installed() && sceIoGetstat(VALCOVER_PICTURE, &unread) >= 0; i++)
+            sceKernelDelayThread(10000);
     }
     // We are a system app: the game starts and we are paused behind it.
     full_speed(0);
+    ps_button_release();
     int result = sceAppMgrLaunchAppByUri(0xFFFFF, uri);
+    launch_done = sceKernelGetSystemTimeWide();
     if (result >= 0) {
         snprintf(away_with, sizeof(away_with), "%.9s", games[g].id);
         snprintf(playing, sizeof(playing), "%.9s", games[g].id);
@@ -3257,6 +3296,10 @@ int main(void) {
         if (back.in_settings) {
             in_settings = 1;
             settings_open();
+            if (back.in_settings >= 2 && back.in_settings - 2 < VITA_APP_COUNT) {
+                st.section = st.section_row = SEC_VITA;
+                st.row = back.in_settings - 2;
+            }
         }
     }
     if (view_count)
@@ -3280,7 +3323,10 @@ int main(void) {
                 playing[0] = 0;
             save_playing();
         }
-        if (away_with[0] && this_frame - last_frame > 700000) {
+        // How long we were really gone. Starting a game takes us a while too (we draw its
+        // pictures first), and that must not look like having been away and come back.
+        SceUInt64 away_us = this_frame - (launch_done > last_frame ? launch_done : last_frame);
+        if (away_with[0] && away_us > 700000) {
             full_speed(1);
             int first = game_count && games[0].is_store ? 1 : 0;
             for (int i = first + 1; i < game_count; i++)
@@ -3312,7 +3358,7 @@ int main(void) {
         SceUInt64 frame_us = this_frame - last_frame;
         // After being away, VAL has play time for us, a moment after we are back.
         static int times_in;
-        if (frame_us > 700000)
+        if (away_us > 700000)
             times_in = 30;
         if (times_in && --times_in == 0)
             take_val_times();
@@ -3320,10 +3366,12 @@ int main(void) {
         // The cover lifts by itself when an app starts drawing, but it can't tell when a
         // system app does. So we lift it, once we have drawn after starting or coming back.
         static int uncover_in = 3;
-        if (frame_us > 500000)
+        if (away_us > 200000)           // PS pressed here brings us back that quickly
             uncover_in = 3;
-        if (uncover_in && --uncover_in == 0)
+        if (uncover_in && --uncover_in == 0) {
             cover_hide();
+            ps_button_start();          // once; after the cover, which asking would end
+        }
         static SceUInt64 owed;
         owed += frame_us < 100000 ? frame_us : 100000;
         ticks = (int)(owed / 16667);
@@ -3348,6 +3396,10 @@ int main(void) {
             buttons |= SCE_CTRL_DOWN;
         unsigned repeats = SCE_CTRL_LEFT | SCE_CTRL_RIGHT | (lists ? SCE_CTRL_UP | SCE_CTRL_DOWN : 0);
         unsigned pressed = buttons & ~old_buttons;
+        if (ps_pressed) {                   // PS does what START does: the control center
+            ps_pressed = 0;
+            pressed |= SCE_CTRL_START;
+        }
         // holding a direction repeats it
         if (buttons & old_buttons & repeats) {
             held_frames += ticks;
@@ -3460,8 +3512,8 @@ int main(void) {
                 if (view_count)
                     request_art(view[selected]);
             } else if (what == SETTINGS_VITA) {
-                save_resume(tab, 0, 1, view_count ? item(selected)->id : "");
-                open_vita_settings();
+                save_resume(tab, 0, 2 + st.row, view_count ? item(selected)->id : "");
+                open_vita_app(VITA_APPS[st.row].uri);
             } else if (what == SETTINGS_UPDATE) {
                 update_open = 1;
                 update_check();
@@ -3983,7 +4035,7 @@ int main(void) {
         if (view_count) {
             if (cards.in < 0.5f) {
                 draw_tiles(scroll, intro_t, up);
-                if (up < 0.05f && cards.in < 0.05f && fabsf(scroll - selected) < 0.15f && intro_t >= 60)
+                if (up < 0.05f && !on_play && cards.in < 0.05f && fabsf(scroll - selected) < 0.15f && intro_t >= 60)
                     draw_selection(since_intro);
             }
             if (on_store) {
@@ -4011,11 +4063,15 @@ int main(void) {
                 float k = fminf(1.0f, fminf(340.0f / w, 140.0f / h));
                 draw_scaled(logo, 113, 348 - h * k / 2, w * k, h * k, (unsigned)(fade * info_in));
             }
-            draw_scaled(on_play && tex_play_sel ? tex_play_sel : tex_play, 113, 448, 276, 55, info_a);
+            // Down on PLAY: the button and the cards rise to meet you.
+            play_lift += ((on_play && !on_top ? 1.0f : 0.0f) - play_lift) * ease(0.25f);
+            float rise = 12 * play_lift;
+            draw_scaled(on_play && tex_play_sel ? tex_play_sel : tex_play, 113 - rise / 2, 448 - rise, 276 + rise,
+                        55 + rise / 4, info_a);
             if (font) {
                 const char *label = tr(on_store || on_library ? "OPEN" : item(selected)->running ? "RESUME" : "PLAY");
                 int w = vita2d_font_text_width(font_for(21), 21, label);
-                text(251 - w / 2, 483, faded(on_play && tex_play_sel ? RGBA8(20, 22, 28, 255) : WHITE, info_in), 21, label);
+                text(251 - w / 2, 483 - (int)(rise * 0.85f), faded(on_play && tex_play_sel ? RGBA8(20, 22, 28, 255) : WHITE, info_in), 21, label);
             }
         } else if (tab == TAB_FAVORITES) {
             centred_text(260, WHITE, 28, tr("You haven't added favorites yet"));
