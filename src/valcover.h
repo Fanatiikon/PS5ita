@@ -1,5 +1,8 @@
 #pragma once
 
+// valCoverShow returns this. Older plugins return 0 and don't have valCoverResume.
+#define VALCOVER_VERSION 2
+
 // SceShell calls this once, so the kernel knows whose screen to paint.
 int valCoverSetShell(void);
 // Black out LiveArea for up to this many milliseconds (at most 5000), or until another app draws.

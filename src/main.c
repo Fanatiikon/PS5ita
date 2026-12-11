@@ -12,7 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "valcover.h"
+#include "cover.h"
+#include "val_setup.h"
 #include "sound.h"
 #include "touch.h"
 #include "artwork.h"
@@ -1262,13 +1263,15 @@ static void draw_welcome(int t, int on_power, float a) {
 // ---------------------------------------------------------------- settings
 
 enum { WELCOME_OFF, WELCOME_FIRST_BOOT, WELCOME_ALWAYS, WELCOME_CHOICES };
-enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_UPDATE, SEC_RESTART, SEC_COUNT };
-enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART };
+enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_VAL, SEC_UPDATE, SEC_RESTART, SEC_COUNT };
+enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART, PICK_VAL_INSTALL, PICK_VAL_REMOVE, PICK_VAL_COVER, PICK_VAL_UPDATE };
+enum { VAL_IDLE, VAL_INSTALL, VAL_REMOVE, VAL_SWITCH_COVER, VAL_CHECK, VAL_DOWNLOAD };
 enum { SETTINGS_STAY, SETTINGS_CLOSE, SETTINGS_EDIT_NAME, SETTINGS_VITA, SETTINGS_EDIT_KEY, SETTINGS_UPDATE };
 
 #define MAX_AVATARS  64
 #define LIST_Y       108          // first row of a settings page
 #define LIST_ROW     47
+#define LIST_ROWS    8            // how many fit; a longer page scrolls
 #define PICK_Y       136          // first row of a pop-up list
 #define PICK_ROW     47
 #define PICK_ROWS    6
@@ -1282,6 +1285,9 @@ static const char *WELCOME_EXPLAIN[WELCOME_CHOICES] = {
 
 static const char *LIMIT_NAMES[LIMIT_CHOICES] = { "6", "10", "All" };
 static const char *RESTART_NAMES[2] = { "Cancel", "Restart" };
+static const char *UPDATE_NAMES[2] = { "Cancel", "Update" };
+static const char *REMOVE_NAMES[2] = { "Cancel", "Uninstall" };
+static const char *COVER_NAMES[2] = { "Off", "On" };
 
 static int welcome_mode = WELCOME_FIRST_BOOT;
 static char avatars[MAX_AVATARS][64];
@@ -1291,10 +1297,15 @@ static int avatar_count;
 static struct {
     int section;             // which section is open, or -1 for the list of sections
     int row;                 // cursor on the current page
+    int first;               // the row at the top, when the page has scrolled
     int section_row;         // cursor to go back to
     int picker;              // pop-up list on top, if any
     int pick;                // cursor in it
     vita2d_texture *preview; // the avatar under that cursor
+    int val, val_cover;      // Vita Auto Launcher: how it is now, and whether to have its black cover
+    char val_version[24];
+    int val_todo, val_wait;  // installing or removing, once "please wait" is on screen
+    const char *val_problem;
 } st;
 
 static vita2d_texture *tex_sec[SEC_COUNT], *tex_btn_x, *tex_btn_o;
@@ -1346,6 +1357,17 @@ static void add_avatars(const char *folder, int own) {
     sceIoDclose(dir);
 }
 
+static void val_look(void) {
+    st.val = val_state();
+    st.val_cover = st.val == VAL_NONE || val_has_cover();
+    snprintf(st.val_version, sizeof(st.val_version), "%s", st.val == VAL_NONE ? "" : val_version());
+}
+
+// What the top row of the Vita Auto Launcher page does.
+static const char *val_verb(void) {
+    return st.val == VAL_NONE ? "Install" : st.val == VAL_OTHER_VERSION ? "Update" : "Reinstall";
+}
+
 static void settings_open(void) {
     avatar_count = 0;
     sceIoMkdir(DATA_DIR, 0777);
@@ -1356,6 +1378,8 @@ static void settings_open(void) {
     st.section = -1;
     st.row = 0;
     st.picker = PICK_NONE;
+    val_look();
+    st.val_problem = NULL;
     if (!tex_btn_x) {
         tex_sec[SEC_PROFILE] = load_png("app0:assets/ui/settings_credits.png");
         tex_sec[SEC_LIBRARY] = load_png("app0:assets/ui/settings_library.png");
@@ -1369,12 +1393,14 @@ static void settings_open(void) {
 }
 
 static int page_rows(void) {
+    if (st.section == SEC_VAL)
+        return 4;
     return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
 }
 
 static int pick_count(void) {
     return st.picker == PICK_AVATAR ? avatar_count : st.picker == PICK_WELCOME ? WELCOME_CHOICES
-           : st.picker == PICK_LIMIT ? LIMIT_CHOICES : st.picker == PICK_RESTART ? 2 : LANG_COUNT;
+           : st.picker == PICK_LIMIT ? LIMIT_CHOICES : st.picker >= PICK_RESTART ? 2 : LANG_COUNT;
 }
 
 static int current_avatar(void) {
@@ -1406,7 +1432,7 @@ static void load_preview(void) {
 static void open_picker(int which) {
     st.picker = which;
     st.pick = which == PICK_AVATAR ? current_avatar() : which == PICK_WELCOME ? welcome_mode
-              : which == PICK_LIMIT ? home_limit : which == PICK_RESTART ? 0 : language;      // 0: Cancel
+              : which == PICK_LIMIT ? home_limit : which == PICK_VAL_COVER ? st.val_cover : which >= PICK_RESTART ? 0 : language;      // 0: Cancel
     load_preview();
 }
 
@@ -1432,6 +1458,78 @@ static void choose(void) {
     } else if (st.picker == PICK_RESTART && st.pick == 1) {
         sceKernelDelayThread(250000);           // let the sound be heard
         scePowerRequestColdReset();
+    } else if (st.picker == PICK_VAL_INSTALL && st.pick == 1) {
+        st.val_todo = VAL_INSTALL;
+    } else if (st.picker == PICK_VAL_REMOVE && st.pick == 1) {
+        st.val_todo = VAL_REMOVE;
+    } else if (st.picker == PICK_VAL_UPDATE && st.pick == 1) {
+        st.val_todo = VAL_DOWNLOAD;
+    } else if (st.picker == PICK_VAL_COVER && st.pick != st.val_cover) {
+        st.val_cover = st.pick;
+        st.val_todo = VAL_SWITCH_COVER;
+    }
+    if (st.val_todo)
+        st.val_problem = NULL;
+}
+
+// Installing takes a few seconds, so it happens on a thread of its own while the
+// screen shows how far it has got.
+static struct {
+    int running, what, cover, found;
+    volatile int done;
+    const char *problem;
+    float shown;             // where the bar is, catching up with the real figure
+} job;
+
+static int val_thread(SceSize args, void *argp) {
+    job.problem = NULL;
+    if (job.what == VAL_INSTALL)
+        job.problem = val_install(job.cover);
+    else if (job.what == VAL_REMOVE)
+        job.problem = val_uninstall();
+    else if (job.what == VAL_SWITCH_COVER)
+        job.problem = val_set_cover(job.cover);
+    else if (job.what == VAL_DOWNLOAD)
+        job.problem = val_update(job.cover);
+    else
+        job.found = val_check();
+    __sync_synchronize();
+    job.done = 1;
+    return sceKernelExitDeleteThread(0);
+}
+
+static void val_work(void) {
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);      // no sleeping half way
+    if (!job.running) {
+        job.running = 1;
+        job.done = 0;
+        job.shown = 0;
+        job.what = st.val_todo;
+        job.cover = st.val_cover;
+        SceUID thread = sceKernelCreateThread("val_setup", val_thread, 0x10000100, 0x40000, 0, 0, NULL);
+        if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0) {
+            job.running = 0;
+            st.val_todo = VAL_IDLE;
+        }
+        return;
+    }
+    job.shown += ((job.done ? 100 : val_progress()) - job.shown) * 0.15f;
+    if (!job.done || job.shown < 99)            // let the bar get to the end
+        return;
+    job.running = 0;
+    st.val_todo = VAL_IDLE;
+    val_look();
+    if (job.what == VAL_CHECK) {
+        if (job.found == VAL_FOUND_NEWER)
+            open_picker(PICK_VAL_UPDATE);
+        else
+            st.val_problem = job.found == VAL_UP_TO_DATE ? "You have the newest version."
+                             : job.found == VAL_OFFLINE ? "Connect to Wi-Fi first."
+                                                        : "Couldn't check. Try again later.";
+    } else {
+        st.val_problem = job.problem;
+        if (!job.problem)
+            open_picker(PICK_RESTART);
     }
 }
 
@@ -1444,6 +1542,10 @@ static int picker_first(void) {
 }
 
 static int settings_update(unsigned pressed, const Touch *t) {
+    if (st.val_todo) {
+        val_work();
+        return SETTINGS_STAY;
+    }
     int count = st.picker ? pick_count() : page_rows();
     int *cursor = st.picker ? &st.pick : &st.row;
     int before = *cursor;
@@ -1464,15 +1566,15 @@ static int settings_update(unsigned pressed, const Touch *t) {
         } else {
             if (touch_in(t, 180, 490, 150, 54))
                 pressed |= SCE_CTRL_CIRCLE;
-            for (int i = 0; i < count; i++) {
+            for (int i = 0; i < LIST_ROWS && st.first + i < count; i++) {
                 if (touch_in(t, 70, LIST_Y + i * LIST_ROW, 820, LIST_ROW)) {
-                    *cursor = i;
+                    *cursor = st.first + i;
                     pressed |= SCE_CTRL_CROSS;
                 }
             }
         }
     }
-    if (st.picker && t->step_y)
+    if (t->step_y)                      // dragging
         *cursor -= t->step_y;
     if (pressed & SCE_CTRL_UP)
         (*cursor)--;
@@ -1531,6 +1633,20 @@ static int settings_update(unsigned pressed, const Touch *t) {
             return SETTINGS_EDIT_KEY;
         animations_on = !animations_on;
         save_settings();
+    } else if (st.section == SEC_VAL) {
+        if (st.row == 0) {
+            if (st.val != VAL_NEWER)            // that would put an older one back
+                open_picker(PICK_VAL_INSTALL);
+        } else if (st.val == VAL_NONE) {
+            // the rest are about something that isn't there yet
+        } else if (st.row == 1) {
+            st.val_problem = NULL;
+            st.val_todo = VAL_CHECK;
+        } else if (st.row == 2) {
+            open_picker(PICK_VAL_COVER);
+        } else {
+            open_picker(PICK_VAL_REMOVE);
+        }
     } else {
         open_picker(PICK_WELCOME);
     }
@@ -1583,15 +1699,21 @@ static void draw_focus_box(float x, float y, float w, float h) {
     }
 }
 
+static unsigned grey_rows;      // a bit for each row that can't be used
+
 static void settings_row_draw(int i, vita2d_texture *icon, const char *title, const char *sub, const char *value) {
-    int y = LIST_Y + i * LIST_ROW;
+    if (i < st.first || i >= st.first + LIST_ROWS)
+        return;
+    int y = LIST_Y + (i - st.first) * LIST_ROW;
     if (i == st.row)
         draw_focus_box(76, y + 2, 808, LIST_ROW - 3);
-    draw_scaled(icon, 93, y + 11, 32, 32, 255);
-    text(148, y + 23, WHITE, 20, title);
-    text(148, y + 43, GREY, 14, sub);
+    int grey = grey_rows >> i & 1;
+    unsigned color = grey ? RGBA8(255, 255, 255, 80) : WHITE;
+    draw_scaled(icon, 93, y + 11, 32, 32, grey ? 80 : 255);
+    text(148, y + 23, color, 20, title);
+    text(148, y + 43, grey ? color : GREY, 14, sub);
     if (value)
-        right_text(868, y + 33, WHITE, 16, value);
+        right_text(868, y + 33, color, 16, value);
     vita2d_draw_rectangle(87, y + LIST_ROW - 1, 786, 1, RGBA8(255, 255, 255, 25));
 }
 
@@ -1601,11 +1723,16 @@ static void draw_picker(void) {
     vita2d_draw_rectangle(235, 52, 490, 432, RGBA8(36, 39, 46, 255));
     text(260, 95, WHITE, 26, tr(st.picker == PICK_AVATAR ? "Avatar" : st.picker == PICK_WELCOME ? "Profile screen"
                                 : st.picker == PICK_LIMIT ? "Games on the home screen"
-                                : st.picker == PICK_RESTART ? "Restart the Vita?" : "Language"));
+                                : st.picker == PICK_RESTART ? "Restart the Vita?"
+                                : st.picker == PICK_VAL_INSTALL ? (st.val == VAL_NONE ? "Install Auto Launcher?"
+                                    : st.val == VAL_OTHER_VERSION ? "Update Auto Launcher?" : "Reinstall Auto Launcher?")
+                                : st.picker == PICK_VAL_UPDATE ? "A new version is available."
+                                : st.picker == PICK_VAL_REMOVE ? "Remove Auto Launcher?"
+                                : st.picker == PICK_VAL_COVER ? "Black cover" : "Language"));
     if (st.picker == PICK_AVATAR)
         draw_scaled(st.preview, 636, 66, 60, 60, 255);
     int chosen = st.picker == PICK_AVATAR ? current_avatar() : st.picker == PICK_WELCOME ? welcome_mode
-                 : st.picker == PICK_LIMIT ? home_limit : st.picker == PICK_RESTART ? -1 : language;
+                 : st.picker == PICK_LIMIT ? home_limit : st.picker == PICK_VAL_COVER ? st.val_cover : st.picker >= PICK_RESTART ? -1 : language;
 
     for (int i = 0; i < PICK_ROWS && first + i < count; i++) {
         int n = first + i, y = PICK_Y + i * PICK_ROW;
@@ -1620,7 +1747,11 @@ static void draw_picker(void) {
         else
             snprintf(label, sizeof(label), "%s", st.picker == PICK_WELCOME ? tr(WELCOME_NAMES[n])
                      : st.picker == PICK_LIMIT ? tr(LIMIT_NAMES[n])
-                     : st.picker == PICK_RESTART ? tr(RESTART_NAMES[n]) : language_name(n));
+                     : st.picker == PICK_RESTART ? tr(RESTART_NAMES[n])
+                     : st.picker == PICK_VAL_INSTALL ? tr(n ? val_verb() : "Cancel")
+                     : st.picker == PICK_VAL_UPDATE ? tr(UPDATE_NAMES[n])
+                     : st.picker == PICK_VAL_REMOVE ? tr(REMOVE_NAMES[n])
+                     : st.picker == PICK_VAL_COVER ? tr(COVER_NAMES[n]) : language_name(n));
         text(262, y + 29, WHITE, 18, label);
         if (n == chosen) {                      // a tick
             for (int w = 0; w < 2; w++) {
@@ -1644,7 +1775,14 @@ static void draw_picker(void) {
 
 static void draw_settings(void) {
     static const char *sections[SEC_COUNT] = { "Profile", "Library", "Artwork", "User experience", "Language",
-                                               "Vita settings", "Check for updates", "Restart" };
+                                               "Vita settings", "Vita Auto Launcher", "Check for updates", "Restart" };
+    // keep the cursor on screen
+    if (st.row < st.first)
+        st.first = st.row;
+    if (st.row >= st.first + LIST_ROWS)
+        st.first = st.row - LIST_ROWS + 1;
+    if (st.first > page_rows() - LIST_ROWS)
+        st.first = page_rows() > LIST_ROWS ? page_rows() - LIST_ROWS : 0;
     draw_scaled(tex_startup, 0, 0, 960, 544, 255);
     text(72, 37, GREY, 13, "PS5ITA");
     text(70, 79, WHITE, 31, tr(st.section < 0 ? "Settings" : sections[st.section]));
@@ -1659,6 +1797,8 @@ static void draw_settings(void) {
         settings_row_draw(SEC_LANGUAGE, tex_sec[SEC_LANGUAGE], tr("Language"), tr("The language PS5ita uses."),
                           language_name(language));
         settings_row_draw(SEC_VITA, tex_settings, tr("Vita settings"), tr("Wi-Fi, Bluetooth, screen and more"), NULL);
+        settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "Vita Auto Launcher", tr("Start your Vita straight into PS5ita"),
+                          tr(st.val == VAL_NONE ? "Not installed" : st.val == VAL_OTHER_VERSION ? "Update" : "Installed"));
         // an update only replaces the program, so older installs may not have the icon
         settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
         settings_row_draw(SEC_RESTART, profile.power, tr("Restart"), tr("Reboot your Vita"), NULL);
@@ -1674,11 +1814,44 @@ static void draw_settings(void) {
                           tr(animations_on ? "On" : "Off"));
         settings_row_draw(1, tex_sec[SEC_ARTWORK], tr("SteamGridDB key"), tr("Needed to download artwork"),
                           tr(artwork_has_key() ? "Added" : "Not set"));
-    } else {
+    } else if (st.section == SEC_EXPERIENCE) {
         settings_row_draw(0, tex_sec[SEC_EXPERIENCE], tr("Profile screen"), tr("When to show it"),
                           tr(WELCOME_NAMES[welcome_mode]));
     }
+    if (st.section == SEC_VAL) {
+        int none = st.val == VAL_NONE;
+        char version[48] = "";
+        if (st.val_version[0])
+            snprintf(version, sizeof(version), "%s %s", tr("Version"), st.val_version);
+        grey_rows = none ? 2 | 4 | 8 : st.val == VAL_NEWER ? 1 : 0;
+        settings_row_draw(0, tex_sec[SEC_EXPERIENCE], tr(val_verb()),
+                          tr(none ? "Start your Vita straight into PS5ita"
+                             : st.val == VAL_NEWER ? "A newer version is installed" : "Vita Auto Launcher"),
+                          version);
+        settings_row_draw(1, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"),
+                          tr("Look online for a newer version"), NULL);
+        settings_row_draw(2, tex_sec[SEC_EXPERIENCE], tr("Black cover"), tr("Hide LiveArea between screens"),
+                          tr(st.val_cover ? "On" : "Off"));
+        settings_row_draw(3, tex_sec[SEC_EXPERIENCE], tr("Uninstall"), tr("Go back to LiveArea"), NULL);
+        grey_rows = 0;
+        if (st.val_todo) {
+            text(93, 335, WHITE, 18, tr(st.val_todo == VAL_CHECK ? "Checking..."
+                                        : st.val_todo == VAL_DOWNLOAD ? "Downloading. Keep your Vita on." : "Please wait..."));
+            char percent[8];
+            snprintf(percent, sizeof(percent), "%d%%", (int)(job.shown + 0.5f));
+            right_text(867, 335, GREY, 16, percent);
+            vita2d_draw_rectangle(93, 350, 774, 6, RGBA8(255, 255, 255, 45));
+            vita2d_draw_rectangle(93, 350, 774 * job.shown / 100, 6, WHITE);
+        } else if (st.val_problem)
+            wrapped_text(93, 350, 774, WHITE, 18, tr(st.val_problem));
+    }
 
+    if (page_rows() > LIST_ROWS) {              // how far down the list
+        int track = LIST_ROWS * LIST_ROW;
+        vita2d_draw_rectangle(900, LIST_Y, 3, track, RGBA8(255, 255, 255, 30));
+        vita2d_draw_rectangle(900, LIST_Y + track * st.first / page_rows(), 3, track * LIST_ROWS / page_rows(),
+                              RGBA8(255, 255, 255, 180));
+    }
     vita2d_draw_rectangle(70, 487, 820, 1, RGBA8(255, 255, 255, 50));
     draw_scaled(tex_btn_x, 73, 497, 32, 32, 255);
     text(113, 519, WHITE, 16, tr("Select"));
@@ -2722,8 +2895,7 @@ static void launch(int g) {
     // LiveArea until the game draws. Without the plugin these calls do nothing.
     SceIoStat no_cover;
     if (sceIoGetstat("ux0:data/VitaAutoLauncher/nocover", &no_cover) < 0) {
-        valCoverShow(5000);
-        if (is_open(games[g].id))
+        if (cover_show(5000) >= VALCOVER_VERSION && is_open(games[g].id))
             valCoverResume();       // it is back at once: keep LiveArea hidden a moment longer
     }
     // We are a system app: the game starts and we are paused behind it.
@@ -2734,7 +2906,7 @@ static void launch(int g) {
         snprintf(playing, sizeof(playing), "%.9s", games[g].id);
         save_playing();
     } else {
-        valCoverHide();
+        cover_hide();
         sceIoRemove(LAUNCHED_NOTE);
     }
 }
@@ -2924,7 +3096,7 @@ int main(void) {
         if (frame_us > 500000)
             uncover_in = 3;
         if (uncover_in && --uncover_in == 0)
-            valCoverHide();
+            cover_hide();
         static SceUInt64 owed;
         owed += frame_us < 100000 ? frame_us : 100000;
         ticks = (int)(owed / 16667);
@@ -3243,7 +3415,7 @@ int main(void) {
                             save_playing();
                         }
                         sceKernelDelayThread(700000);   // let the Vita finish closing it
-                        valCoverHide();                 // Vita Auto Launcher covers the screen
+                        cover_hide();                 // Vita Auto Launcher covers the screen
                     }
                 } else {
                     sound_play(&snd_back);

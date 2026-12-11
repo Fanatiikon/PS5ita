@@ -803,6 +803,24 @@ static CURL *network(CURL *curl) {
     return curl_easy_init();
 }
 
+int web_get(const char *url, unsigned char **data, size_t *size) {
+    *data = NULL;
+    *size = 0;
+    CURL *curl = network(NULL);
+    if (!curl)
+        return -1;
+    if (!online()) {
+        curl_easy_cleanup(curl);
+        return 0;
+    }
+    Buffer b;
+    int code = fetch(curl, url, 0, &b);
+    curl_easy_cleanup(curl);
+    *data = b.data;
+    *size = b.size;
+    return code;
+}
+
 static int artwork_thread(SceSize args, void *argp) {
     CURL *curl = NULL;
     while (1) {

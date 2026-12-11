@@ -4,20 +4,24 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain file")
 endif()
 
-project(PS5ita C)
+project(PS5ita C ASM)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -Wall -O3 -std=gnu99")
 # Leave room after the code segment: vita-elf-create appends data there and fails if the next one is too close.
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--section-start=.init_array=0x81800000 -Wl,--wrap=inet_pton,--wrap=sceKernelCreateThread,--wrap=vita2d_start_drawing,--wrap=vita2d_swap_buffers")
 
-add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c src/sysapp.c)
+add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c src/sysapp.c
+  src/val_setup.c src/val_files.S src/taiconfig.c)
+# where val_files.S finds Vita Auto Launcher
+set_source_files_properties(src/val_files.S PROPERTIES COMPILE_FLAGS "-Wa,-I${CMAKE_SOURCE_DIR}/val/app")
 target_link_libraries(PS5ita
   curl ssl crypto zstd webpdemux webp
   vita2d freetype png jpeg bz2 z m pthread
   SceNet_stub SceNetCtl_stub SceSysmem_stub SceKernelModulemgr_stub SceProcessmgr_stub
   SceDisplay_stub SceGxm_stub ScePgf_stub SceCtrl_stub SceCommonDialog_stub SceSysmodule_stub
   ScePromoterUtil_stub SceAudio_stub SceTouch_stub SceAppMgr_stub SceRtc_stub ScePower_stub SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub
+  SceVshBridge_stub
   SceAVConfig_stub SceRegistryMgr_stub
   ${CMAKE_SOURCE_DIR}/lib/libValCover_stub_weak.a
 )
