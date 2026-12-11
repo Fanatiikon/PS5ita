@@ -166,7 +166,7 @@ int val_state(void) {
         return VAL_NONE;
     if (built_in_installed())
         return VAL_CURRENT;
-    return release_newer(val_version(), VAL_VERSION) ? VAL_NEWER : VAL_OTHER_VERSION;
+    return VAL_OTHER_VERSION;       // ours replaces whatever is there
 }
 
 // Changes one config file, keeping a copy of how it was.
@@ -198,128 +198,6 @@ static int change_settings(int plugin, int cover) {
     if (exists(UX0_CONFIG) && !change_config(UX0_CONFIG, plugin, cover))
         return 0;
     return 1;
-}
-
-// ---------------------------------------------------------------- the app
-
-static int promoter_start(void) {
-    uint32_t opt[0x100] = { 0 };
-    opt[1] = (uint32_t)&opt[0];
-    uint32_t paf_args[] = { 0x400000, 0xEA60, 0x40000, 0, 0 };
-    sceSysmoduleLoadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, sizeof(paf_args), paf_args, (void *)opt);
-    int result = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
-    if (result < 0)
-        return result;
-    return scePromoterUtilityInit();
-}
-
-static void promoter_stop(void) {
-    scePromoterUtilityExit();
-    sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
-}
-
-#define APP_DIR "ux0:app/" VAL_APP
-
-static int app_installed(void) {
-    return exists(APP_DIR "/eboot.bin");
-}
-
-static int app_current(void) {
-    return holds(APP_DIR "/eboot.bin", val_eboot, SIZE(val_eboot)) &&
-           holds(APP_DIR "/plugins/" PLUGIN_FILE, val_plugin, SIZE(val_plugin)) &&
-           holds(APP_DIR "/plugins/" COVER_FILE, val_cover, SIZE(val_cover));
-}
-
-// The files that change between versions, into `folder`.
-static int copy_program(const char *folder) {
-    char path[160];
-    static const char *inside[] = { "plugins", "certs" };
-    for (int i = 0; i < 2; i++) {
-        snprintf(path, sizeof(path), "%s/%s", folder, inside[i]);
-        sceIoMkdir(path, 0777);
-    }
-    int size = 0;
-    unsigned char *certificates = read_all("app0:assets/certs/cacert.pem", &size);
-    snprintf(path, sizeof(path), "%s/certs/cacert.pem", folder);
-    int ok = certificates && replace_file(path, certificates, size);
-    free(certificates);
-    progress = 55;
-#define COPY(name, file) \
-    snprintf(path, sizeof(path), "%s/%s", folder, file); \
-    ok = ok && replace_file(path, name, SIZE(name))
-    COPY(val_plugin, "plugins/" PLUGIN_FILE);
-    COPY(val_cover, "plugins/" COVER_FILE);
-    progress = 65;
-    COPY(val_eboot, "eboot.bin");               // last: it says the rest is there
-    progress = 75;
-    return ok;
-}
-
-static volatile int promote_returned;
-
-static int promote_thread(SceSize args, void *argp) {
-    note("install call returned", scePromoterUtilityPromotePkgWithRif(STAGING, 1));
-    promote_returned = 1;
-    return sceKernelExitDeleteThread(0);
-}
-
-// An app that is already there only needs its files replaced. Otherwise it is laid out
-// in a folder and the system is asked to install it, as VitaShell would.
-static int install_app(void) {
-    if (app_installed())
-        return app_current() || copy_program(APP_DIR);
-
-    static const char *folders[] = { STAGING, STAGING "/sce_sys", STAGING "/sce_sys/package",
-                                     STAGING "/sce_sys/livearea", STAGING "/sce_sys/livearea/contents" };
-    for (unsigned i = 0; i < sizeof(folders) / sizeof(folders[0]); i++)
-        sceIoMkdir(folders[i], 0777);
-    int ok = copy_program(STAGING);
-#define PUT(name, file) ok = ok && replace_file(STAGING "/" file, name, SIZE(name))
-    PUT(val_param, "sce_sys/param.sfo");
-    PUT(val_head, "sce_sys/package/head.bin");
-    PUT(val_icon, "sce_sys/icon0.png");
-    PUT(val_template, "sce_sys/livearea/contents/template.xml");
-    PUT(val_bg, "sce_sys/livearea/contents/bg0.png");
-    PUT(val_startup, "sce_sys/livearea/contents/startup.png");
-
-    if (!ok || promoter_start() < 0)
-        return 0;
-    // From PS5ita that call installs the app but may never come back, so it gets a
-    // thread of its own and we watch for the app to appear.
-    promote_returned = 0;
-    SceUID thread = sceKernelCreateThread("val_install", promote_thread, 0x10000100, 0x10000, 0, 0, NULL);
-    if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0) {
-        promoter_stop();
-        return 0;
-    }
-    int there = 0;
-    for (int i = 0; !there && i < 120; i++) {          // a minute at most
-        int returned = promote_returned;
-        sceKernelDelayThread(500000);
-        if (progress < 95)
-            progress++;
-        there = !exists(STAGING "/eboot.bin") && app_current();
-        if (returned)
-            break;
-    }
-    if (there)
-        sceKernelDelayThread(2000000);                  // let it finish up
-    if (promote_returned)
-        promoter_stop();
-    note("app is there", there);
-    return there;
-}
-
-static void remove_app(void) {
-    if (!exists("ux0:app/" VAL_APP "/eboot.bin") || promoter_start() < 0)
-        return;
-    int busy = scePromoterUtilityDeletePkg(VAL_APP) >= 0;
-    for (int i = 0; busy && i < 600; i++) {
-        if (scePromoterUtilityGetState(&busy) < 0)
-            break;
-        sceKernelDelayThread(100000);
-    }
-    promoter_stop();
 }
 
 // ---------------------------------------------------------------- install and remove
@@ -357,9 +235,6 @@ const char *val_install(int cover) {
                                           cover, VAL_VERSION);
     if (problem)
         return problem;
-    progress = 45;
-    if (!install_app())
-        return "Installed, but not the Vita Auto Launcher app.";
     progress = 100;
     return NULL;
 }
@@ -385,8 +260,6 @@ const char *val_uninstall(void) {
     sceIoRemove(TAI_DIR "/" PLUGIN_FILE);
     sceIoRemove(TAI_DIR "/" COVER_FILE);
     sceIoRemove(VERSION_FILE);
-    progress = 50;
-    remove_app();
     progress = 100;
     return NULL;
 }

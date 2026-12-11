@@ -1266,7 +1266,7 @@ static void draw_welcome(int t, int on_power, float a) {
 
 enum { WELCOME_OFF, WELCOME_FIRST_BOOT, WELCOME_ALWAYS, WELCOME_CHOICES };
 enum { SEC_PROFILE, SEC_LIBRARY, SEC_ARTWORK, SEC_EXPERIENCE, SEC_LANGUAGE, SEC_VITA, SEC_VAL, SEC_UPDATE, SEC_RESTART, SEC_COUNT };
-enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART, PICK_VAL_INSTALL, PICK_VAL_REMOVE, PICK_VAL_COVER, PICK_VAL_UPDATE };
+enum { PICK_NONE, PICK_AVATAR, PICK_WELCOME, PICK_LANGUAGE, PICK_LIMIT, PICK_RESTART, PICK_VAL_INSTALL, PICK_VAL_REMOVE, PICK_VAL_COVER, PICK_VAL_UPDATE, PICK_VAL_WARN };
 enum { VAL_IDLE, VAL_INSTALL, VAL_REMOVE, VAL_SWITCH_COVER, VAL_CHECK, VAL_DOWNLOAD };
 // The Vita's own apps we can open. The addresses are the ones the Vita itself lists
 // (tbl_uri in app.db). The full Settings app and Content Manager have none, and asking
@@ -1414,11 +1414,13 @@ static int page_rows(void) {
     if (st.section == SEC_VITA)
         return VITA_APP_COUNT;
     if (st.section == SEC_VAL)
-        return 4;
+        return 3;
     return st.section < 0 ? SEC_COUNT : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
 }
 
 static int pick_count(void) {
+    if (st.picker == PICK_VAL_WARN)
+        return 2;
     return st.picker == PICK_AVATAR ? avatar_count : st.picker == PICK_WELCOME ? WELCOME_CHOICES
            : st.picker == PICK_LIMIT ? LIMIT_CHOICES : st.picker >= PICK_RESTART ? 2 : LANG_COUNT;
 }
@@ -1479,6 +1481,8 @@ static void choose(void) {
         sceKernelDelayThread(250000);           // let the sound be heard
         scePowerRequestColdReset();
     } else if (st.picker == PICK_VAL_INSTALL && st.pick == 1) {
+        st.val_todo = VAL_INSTALL;
+    } else if (st.picker == PICK_VAL_WARN && st.pick == 1) {
         st.val_todo = VAL_INSTALL;
     } else if (st.picker == PICK_VAL_REMOVE && st.pick == 1) {
         st.val_todo = VAL_REMOVE;
@@ -1660,9 +1664,6 @@ static int settings_update(unsigned pressed, const Touch *t) {
         } else if (st.val == VAL_NONE) {
             // the rest are about something that isn't there yet
         } else if (st.row == 1) {
-            st.val_problem = NULL;
-            st.val_todo = VAL_CHECK;
-        } else if (st.row == 2) {
             open_picker(PICK_VAL_COVER);
         } else {
             open_picker(PICK_VAL_REMOVE);
@@ -1747,6 +1748,7 @@ static void draw_picker(void) {
                                 : st.picker == PICK_VAL_INSTALL ? (st.val == VAL_NONE ? "Install Auto Launcher?"
                                     : st.val == VAL_OTHER_VERSION ? "Update Auto Launcher?" : "Reinstall Auto Launcher?")
                                 : st.picker == PICK_VAL_UPDATE ? "A new version is available."
+                                : st.picker == PICK_VAL_WARN ? "Update your plugins!"
                                 : st.picker == PICK_VAL_REMOVE ? "Remove Auto Launcher?"
                                 : st.picker == PICK_VAL_COVER ? "Black cover" : "Language"));
     if (st.picker == PICK_AVATAR)
@@ -1770,6 +1772,7 @@ static void draw_picker(void) {
                      : st.picker == PICK_RESTART ? tr(RESTART_NAMES[n])
                      : st.picker == PICK_VAL_INSTALL ? tr(n ? val_verb() : "Cancel")
                      : st.picker == PICK_VAL_UPDATE ? tr(UPDATE_NAMES[n])
+                     : st.picker == PICK_VAL_WARN ? tr(n ? "Update plugins now" : "Not now")
                      : st.picker == PICK_VAL_REMOVE ? tr(REMOVE_NAMES[n])
                      : st.picker == PICK_VAL_COVER ? tr(COVER_NAMES[n]) : language_name(n));
         text(262, y + 29, WHITE, 18, label);
@@ -1782,6 +1785,9 @@ static void draw_picker(void) {
     }
     if (st.picker == PICK_WELCOME)
         wrapped_text(262, PICK_Y + 3 * PICK_ROW + 34, 436, GREY, 17, tr(WELCOME_EXPLAIN[st.pick]));
+    if (st.picker == PICK_VAL_WARN)
+        wrapped_text(262, PICK_Y + 2 * PICK_ROW + 34, 436, GREY, 17,
+                     tr("Your plugins don't match this version of PS5ita. Without updating you risk crashes and broken features. Restart your Vita afterwards."));
     if (count > PICK_ROWS) {
         char position[32];
         snprintf(position, sizeof(position), "%d-%d / %d", first + 1, first + PICK_ROWS, count);
@@ -1795,7 +1801,7 @@ static void draw_picker(void) {
 
 static void draw_settings(void) {
     static const char *sections[SEC_COUNT] = { "Profile", "Library", "Artwork", "User experience", "Language",
-                                               "Vita apps", "Vita Auto Launcher", "Check for updates", "Restart" };
+                                               "Vita apps", "PS5ita plugins", "Check for updates", "Restart" };
     // keep the cursor on screen
     if (st.row < st.first)
         st.first = st.row;
@@ -1817,7 +1823,7 @@ static void draw_settings(void) {
         settings_row_draw(SEC_LANGUAGE, tex_sec[SEC_LANGUAGE], tr("Language"), tr("The language PS5ita uses."),
                           language_name(language));
         settings_row_draw(SEC_VITA, tex_settings, tr("Vita apps"), tr("Settings, browser, photos, music and more"), NULL);
-        settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "Vita Auto Launcher", tr("Start your Vita straight into PS5ita"),
+        settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "PS5ita plugins", tr("Start your Vita straight into PS5ita"),
                           tr(st.val == VAL_NONE ? "Not installed" : st.val == VAL_OTHER_VERSION ? "Update" : "Installed"));
         // an update only replaces the program, so older installs may not have the icon
         settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
@@ -1846,16 +1852,14 @@ static void draw_settings(void) {
         char version[48] = "";
         if (st.val_version[0])
             snprintf(version, sizeof(version), "%s %s", tr("Version"), st.val_version);
-        grey_rows = none ? 2 | 4 | 8 : st.val == VAL_NEWER ? 1 : 0;
+        grey_rows = none ? 2 | 4 : st.val == VAL_NEWER ? 1 : 0;
         settings_row_draw(0, tex_sec[SEC_EXPERIENCE], tr(val_verb()),
                           tr(none ? "Start your Vita straight into PS5ita"
-                             : st.val == VAL_NEWER ? "A newer version is installed" : "Vita Auto Launcher"),
+                             : st.val == VAL_NEWER ? "A newer version is installed" : "PS5ita plugins"),
                           version);
-        settings_row_draw(1, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"),
-                          tr("Look online for a newer version"), NULL);
-        settings_row_draw(2, tex_sec[SEC_EXPERIENCE], tr("Black cover"), tr("Hide LiveArea between screens"),
+        settings_row_draw(1, tex_sec[SEC_EXPERIENCE], tr("Black cover"), tr("Hide LiveArea between screens"),
                           tr(st.val_cover ? "On" : "Off"));
-        settings_row_draw(3, tex_sec[SEC_EXPERIENCE], tr("Uninstall"), tr("Go back to LiveArea"), NULL);
+        settings_row_draw(2, tex_sec[SEC_EXPERIENCE], tr("Uninstall"), tr("Go back to LiveArea"), NULL);
         grey_rows = 0;
         if (st.val_todo) {
             text(93, 335, WHITE, 18, tr(st.val_todo == VAL_CHECK ? "Checking..."
@@ -3301,6 +3305,13 @@ int main(void) {
                 st.row = back.in_settings - 2;
             }
         }
+    } else if (val_state() == VAL_OTHER_VERSION) {
+        // Starting up with plugins that aren't ours, such as Vita Auto Launcher's own.
+        in_settings = 1;
+        settings_open();
+        st.section = st.section_row = SEC_VAL;
+        st.row = 0;
+        open_picker(PICK_VAL_WARN);
     }
     if (view_count)
         request_art(view[selected]);
