@@ -592,6 +592,7 @@ static void find_games(void) {
 }
 
 static int has_cover_art(const char *id);
+static int is_open(const char *id);
 
 // Looks again for games installed or removed since, while we were away. New ones go to
 // the front. Returns whether anything changed.
@@ -603,7 +604,9 @@ static int refresh_games(void) {
         char path[160];
         snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", games[i].id);
         SceIoStat st;
-        int gone = sceIoGetstat(path, &st) < 0;
+        // A game that is open is not gone, even if its files can't be read while it runs
+        // (God of War Collection: the tile vanished until the game was closed).
+        int gone = sceIoGetstat(path, &st) < 0 && !is_open(games[i].id);
         if (gone != !!games[i].deleted) {
             games[i].deleted = gone;
             changed = 1;
