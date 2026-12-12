@@ -28,7 +28,7 @@
 #define AGAIN_MAX_MS   25000    // waiting for an app that is being started again
 #define RESUME_HOLD_MS 500      // black this long after the game is back, as LiveArea leaves
 #define RESUME_MAX_MS  4000     // and never longer than this altogether
-#define PS_TAP_US      400000    // a press of PS shorter than this is a tap
+#define PS_TAP_US      700000    // a press of PS shorter than this is a tap
 #define PS_GAP_US      300000    // and a second one this soon makes it a double press
 #define PS_COVER_MS    1500      // black after a press, until the launcher or menu takes over
 #define PS_HOLD_US     900000
@@ -603,7 +603,8 @@ static void load_shot(const char *game) {
 // Whether the cover is up because a launcher is starting something. PS is kept from the
 // system until it is there: pressed in between, it leaves things half started.
 static int starting_app(void) {
-    return covering && !with_logo && !resuming && asked_by != shell_pid &&
+    // (An app started again, as the first PSP app is, is covered by the shell and counts too.)
+    return covering && !with_logo && (over_app || (!resuming && asked_by != shell_pid)) &&
            (int32_t)(until - (uint32_t)ksceKernelGetSystemTimeWide()) > 0;
 }
 
@@ -702,7 +703,7 @@ static int ps_watch_thread(SceSize args, void *argp) {
         last = now;
         if (down && !was_down) {
             down_at = now;
-            during_start = launching && starting_app();
+            during_start = (launching || over_app) && starting_app();
             // a press that closes the menu, or the second of two. (The cover itself
             // doesn't spoil a press: after Resume it outlasts what it was hiding.)
             spoiled = starting_app() || menu_open || tapped || (int32_t)(quiet_until - now) > 0 ||
