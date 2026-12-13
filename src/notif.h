@@ -11,6 +11,8 @@ typedef struct {
     char time[24];       // "YYYY-MM-DD HH:MM:SS.mmm", in UTC
     char title[128];     // may be empty
     char text[192];      // may be empty
+    char open_app[16];   // title ID to open for it, may be empty
+    char open_uri[160];  // or the exact place, e.g. a trophy; may be empty
 } Notif;
 
 // Fills out[] with the newest notifications first and returns how many there are.

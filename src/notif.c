@@ -181,7 +181,8 @@ typedef struct {
     int max, count;
 } List;
 
-// columns: 1 sender, 3 deleted, 6 time, 13 title, 14 description, 15 first message argument
+// columns: 1 sender, 3 deleted, 6 time, 11 app to open, 12 what to open it with,
+// 13 title, 14 description, 15 first message argument
 static void add_row(const uint8_t *rec, size_t len, void *arg) {
     List *list = arg;
     Field f[16];
@@ -192,6 +193,8 @@ static void add_row(const uint8_t *rec, size_t len, void *arg) {
     memset(&v, 0, sizeof(v));
     as_text(&f[1], v.app, sizeof(v.app));
     as_text(&f[6], v.time, sizeof(v.time));
+    as_text(&f[11], v.open_app, sizeof(v.open_app));
+    as_text(&f[12], v.open_uri, sizeof(v.open_uri));
     as_text(&f[13], v.title, sizeof(v.title));
     as_text(&f[14], v.text, sizeof(v.text));
     if (!v.text[0] && n > 15)

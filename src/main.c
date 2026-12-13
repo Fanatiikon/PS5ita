@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cover.h"
 #include "valmenu.h"
@@ -115,10 +116,11 @@ static void *read_file(const char *path, int *size_out) {
     return data;
 }
 
-// A file of your own in ux0:data/PS5ita/ui or ux0:data/PS5ita/audio is used instead of the
+// A file of your own in ux0:data/PS5ita/ui, audio or fonts is used instead of the
 // built-in one with the same name. Returns 0 for files that can't be replaced.
 static int own_file(const char *path, char *own, size_t room) {
-    if (strncmp(path, "app0:assets/ui/", 15) && strncmp(path, "app0:assets/audio/", 18))
+    if (strncmp(path, "app0:assets/ui/", 15) && strncmp(path, "app0:assets/audio/", 18) &&
+        strncmp(path, "app0:assets/fonts/", 18))
         return 0;
     snprintf(own, room, DATA_DIR "/%s", path + strlen("app0:assets/"));
     return 1;
@@ -141,7 +143,12 @@ static Sound load_sound(const char *path) {
 // Fonts are loaded into memory so that drawing new letters never reads the memory card.
 static vita2d_font *load_font(const char *path) {
     int size = 0;
-    void *data = read_file(path, &size);
+    void *data = NULL;
+    char own[160];
+    if (own_file(path, own, sizeof(own)))
+        data = read_file(own, &size);
+    if (!data)
+        data = read_file(path, &size);
     if (!data)
         return NULL;
     font_data = data;
@@ -698,7 +705,7 @@ static void build_view(int tab) {
             if (games[i].favorite)
                 view[view_count++] = i;
         } else if (tab != TAB_VITA) {
-            if (!games[i].is_store && !games[i].hidden && games[i].kind == tab - TAB_GAMES + KIND_GAME)
+            if (!games[i].is_store && games[i].kind == tab - TAB_GAMES + KIND_GAME)     // hidden ones too
                 view[view_count++] = i;
         } else if (!games[i].hidden && (games[i].is_store || !limit || shown_games++ < limit)) {
             view[view_count++] = i;
@@ -996,6 +1003,17 @@ static void anim_begin(uint8_t *data, int game) {
     anim_show_frame();
 }
 
+// After the games changed places. A wallpaper animation is remembered by its game's place in
+// the list, so it would go on playing over whichever game is there now.
+static void anim_forget(void) {
+    anim_stop();
+    sceKernelLockMutex(art_lock, 1, NULL);
+    free(anim_ready);
+    anim_ready = NULL;
+    anim_ready_for = -1;
+    sceKernelUnlockMutex(art_lock, 1);
+}
+
 static void anim_tick(void) {
     if (anim.data && sceKernelGetProcessTimeWide() >= anim.next) {
         anim.frame = (anim.frame + 1) % ((const AnimHeader *)anim.data)->count;
@@ -1038,6 +1056,60 @@ static void text(int x, int y, unsigned color, int size, const char *s) {
 
 static unsigned faded(unsigned color, float a) {
     return (color & 0x00FFFFFF) | ((unsigned)((color >> 24) * a) << 24);
+}
+
+// ---- button hints, with the buttons drawn as they are in Settings
+
+static vita2d_texture *tex_btn_x, *tex_btn_o, *tex_btn_square, *tex_btn_triangle;
+
+static void draw_scaled(vita2d_texture *t, float x, float y, float w, float h, unsigned alpha);
+
+#define HINT_GAP 24
+
+// A translated line such as "X: play     O: back": the parts are split by three or more
+// spaces, and icons[i] stands for what is before the colon in part i (NULL: left as it is).
+// Returns how wide it is; draws it only if `draw`.
+static int hint_parts(int x, int y, unsigned color, int size, const char *s, vita2d_texture *const *icons,
+                      int count, int draw) {
+    int at = 0;
+    for (int i = 0; font && *s; i++) {
+        const char *end = strstr(s, "   ");
+        int length = end ? (int)(end - s) : (int)strlen(s);
+        char part[128];
+        snprintf(part, sizeof(part), "%.*s", length, s);
+        const char *label = part;
+        vita2d_texture *icon = i < count ? icons[i] : NULL;
+        const char *colon = strchr(part, ':');
+        if (at)
+            at += HINT_GAP;
+        if (icon && colon) {
+            int side = size + 5;
+            if (draw)
+                draw_scaled(icon, x + at, y - side + 4, side, side, color >> 24);
+            at += side + 7;
+            label = colon + 1;
+            while (*label == ' ')
+                label++;
+        }
+        if (draw)
+            text(x + at, y, color, size, label);
+        at += vita2d_font_text_width(font_for(size), size, label);
+        s += length;
+        while (*s == ' ')
+            s++;
+    }
+    return at;
+}
+
+static int hint_line(int x, int y, unsigned color, int size, const char *s, vita2d_texture *a, vita2d_texture *b) {
+    vita2d_texture *icons[2] = { a, b };
+    return hint_parts(x, y, color, size, s, icons, 2, 1);
+}
+
+// The same, around a middle point.
+static void hint_middle(int middle, int y, unsigned color, int size, const char *s, vita2d_texture *a, vita2d_texture *b) {
+    vita2d_texture *icons[2] = { a, b };
+    hint_parts(middle - hint_parts(0, y, color, size, s, icons, 2, 0) / 2, y, color, size, s, icons, 2, 1);
 }
 
 // A lightning bolt as one thin zigzag lying along the battery, so the charge shows around it.
@@ -1087,6 +1159,24 @@ static void draw_battery(float a) {
 static Notif notes[NOTIF_MAX];
 static int note_count;
 static char note_seen[24];                     // newer than this: show the red dot
+
+// ---- looking for a new PS5ita by itself
+#define UPDATE_NOTE  DATA_DIR "/updatecheck.txt"   // when we last looked, and the version found
+#define EVERY_CHOICES 5
+static const char *EVERY_NAMES[EVERY_CHOICES] = { "Off", "Every day", "Every 3 days", "Every week", "Every month" };
+static const int EVERY_DAYS[EVERY_CHOICES] = { 0, 1, 3, 7, 30 };
+static int update_every = 3;                   // index into EVERY_NAMES
+static long long update_checked;               // seconds, 0 if never
+static char update_found[24];                  // the newer version's tag, or ""
+static int update_pop;                         // the pop-up about it is waiting to be seen
+#define CLEARED_NOTE DATA_DIR "/cleared.txt"   // notifications cleared here; the Vita keeps its own
+#define CLEARED_MAX  200
+static int repair_pop, repairing;              // files of this version are missing: offered once a start
+#define UPDATE_APP   "PS5UPDATE"               // marks our own line in the notification center
+
+static int update_waiting(void) {
+    return update_found[0] && release_newer(update_found, APP_VERSION);
+}
 static struct {
     int open, first, sel;
     char new_since[24];                        // which rows were new when it was opened
@@ -1106,6 +1196,81 @@ static void notes_load(void) {
         note_count = notif_parse(db, size, notes, NOTIF_MAX);
         free(db);
     }
+    if (!update_waiting())
+        return;
+    Notif own = { .app = UPDATE_APP, .title = "PS5ita" };
+    time_t when = (time_t)update_checked;
+    struct tm *utc = gmtime(&when);
+    if (utc)
+        strftime(own.time, sizeof(own.time), "%Y-%m-%d %H:%M:%S.000", utc);
+    snprintf(own.text, sizeof(own.text), tr("PS5ita %s is available."), update_found);
+    int at = 0;
+    while (at < note_count && strcmp(notes[at].time, own.time) > 0)
+        at++;
+    if (at >= NOTIF_MAX)
+        return;
+    if (note_count < NOTIF_MAX)
+        note_count++;
+    memmove(&notes[at + 1], &notes[at], (note_count - 1 - at) * sizeof(Notif));
+    notes[at] = own;
+}
+
+// What a notification is remembered by once cleared.
+static void note_key(const Notif *n, char *key, int room) {
+    snprintf(key, room, "%s %s\n", n->app, strcmp(n->app, UPDATE_APP) ? n->time : update_found);
+}
+
+static void notes_drop_cleared(void) {
+    int size = 0;
+    char *data = read_file(CLEARED_NOTE, &size);
+    if (!data)
+        return;
+    char *list = malloc(size + 1);
+    if (list) {
+        memcpy(list, data, size);
+        list[size] = 0;
+        int kept = 0;
+        for (int i = 0; i < note_count; i++) {
+            char key[64];
+            note_key(&notes[i], key, sizeof(key));
+            if (!strstr(list, key))
+                notes[kept++] = notes[i];
+        }
+        note_count = kept;
+        free(list);
+    }
+    free(data);
+}
+
+// Adds these to the cleared list, keeping only the newest CLEARED_MAX lines of it.
+static void notes_clear(int first, int count) {
+    int size = 0;
+    char *data = read_file(CLEARED_NOTE, &size);
+    char *list = malloc(size + (size_t)count * 64 + 1);
+    if (!list) {
+        free(data);
+        return;
+    }
+    if (data)
+        memcpy(list, data, size);
+    int n = data ? size : 0;
+    free(data);
+    for (int i = first; i < first + count; i++) {
+        note_key(&notes[i], list + n, 64);
+        n += strlen(list + n);
+    }
+    int from = n, lines = 0;
+    while (from > 0 && !(list[from - 1] == '\n' && ++lines > CLEARED_MAX))
+        from--;
+    sceIoMkdir(DATA_DIR, 0777);
+    SceUID fd = sceIoOpen(CLEARED_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd >= 0) {
+        sceIoWrite(fd, list + from, n - from);
+        sceIoClose(fd);
+    }
+    free(list);
+    memmove(&notes[first], &notes[first + count], (note_count - first - count) * sizeof(Notif));
+    note_count -= count;
 }
 
 static void notes_start(void) {
@@ -1201,6 +1366,8 @@ static void draw_top_bar(float a, int tab) {
     draw_scaled(tex_settings, gear - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
     if (top_focus == TOP_SEARCH)
         draw_scaled(tex_search_sel, search - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
+    if (update_waiting())
+        draw_disc(gear + 13 * k, mid_y - 11 * k, 5, faded(RGBA8(235, 70, 70, 255), a));
     if (top_focus == TOP_GEAR)
         draw_scaled(tex_gear_sel, gear - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
     float at[2] = { search, gear };
@@ -1490,7 +1657,7 @@ static struct {
     const char *val_problem;
 } st;
 
-static vita2d_texture *tex_sec[SEC_COUNT], *tex_btn_x, *tex_btn_o;
+static vita2d_texture *tex_sec[SEC_COUNT];
 
 // Digits, one per line: welcome screen, animated covers, language, games on the home row,
 // category tabs.
@@ -1507,6 +1674,8 @@ static void load_settings(void) {
         home_limit = cfg[6] - '0';
     if (cfg && size >= 9 && (cfg[8] == '0' || cfg[8] == '1'))
         category_tabs = cfg[8] - '0';
+    if (cfg && size >= 11 && cfg[10] >= '0' && cfg[10] < '0' + EVERY_CHOICES)
+        update_every = cfg[10] - '0';
     free(cfg);
 }
 
@@ -1516,8 +1685,8 @@ static void save_settings(void) {
     if (fd < 0)
         return;
     char out[16];
-    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language, home_limit,
-                     category_tabs);
+    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language, home_limit,
+                     category_tabs, update_every);
     sceIoWrite(fd, out, n);
     sceIoClose(fd);
 }
@@ -1566,15 +1735,13 @@ static void settings_open(void) {
     st.picker = PICK_NONE;
     val_look();
     st.val_problem = NULL;
-    if (!tex_btn_x) {
+    if (!tex_sec[SEC_PROFILE]) {
         tex_sec[SEC_PROFILE] = load_png("app0:assets/ui/settings_credits.png");
         tex_sec[SEC_LIBRARY] = load_png("app0:assets/ui/settings_library.png");
         tex_sec[SEC_ARTWORK] = load_png("app0:assets/ui/settings_artwork.png");
         tex_sec[SEC_EXPERIENCE] = load_png("app0:assets/ui/settings_controls.png");
         tex_sec[SEC_LANGUAGE] = load_png("app0:assets/ui/settings_language.png");
         tex_sec[SEC_UPDATE] = load_png("app0:assets/ui/settings_update.png");
-        tex_btn_x = load_png("app0:assets/ui/button_x.png");
-        tex_btn_o = load_png("app0:assets/ui/button_o.png");
     }
 }
 
@@ -2000,7 +2167,11 @@ static void draw_settings(void) {
         settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "PS5ita plugins", tr("Start your Vita straight into PS5ita"),
                           tr(st.val == VAL_NONE ? "Not installed" : st.val == VAL_OTHER_VERSION ? "Update" : "Installed"));
         // an update only replaces the program, so older installs may not have the icon
-        settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"), "v" APP_VERSION);
+        settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"),
+                          update_waiting() ? update_found : "v" APP_VERSION);
+        if (update_waiting() && SEC_UPDATE >= st.first && SEC_UPDATE < st.first + LIST_ROWS && font)
+            draw_disc(160 + vita2d_font_text_width(font_for(20), 20, tr("Check for updates")),
+                      LIST_Y + (SEC_UPDATE - st.first) * LIST_ROW + 17, 5, RGBA8(235, 70, 70, 255));
         settings_row_draw(SEC_RESTART, profile.power, tr("Restart"), tr("Reboot your Vita"), NULL);
     } else if (st.section == SEC_VITA) {
         for (int i = 0; i < VITA_APP_COUNT; i++)
@@ -2068,12 +2239,154 @@ static void draw_settings(void) {
 
 static int update_open;
 
+#define NEWS_LINES 80
+static struct {
+    char from[2048];                 // the text these lines were made from
+    char line[NEWS_LINES][128];
+    char head[NEWS_LINES];
+    int count, top, rows;
+} news;
+
+static void news_add(const char *s, int head) {
+    if (news.count >= NEWS_LINES)
+        return;
+    news.head[news.count] = head;
+    snprintf(news.line[news.count++], sizeof(news.line[0]), "%s", s);
+}
+
+static void news_wrap(int width) {
+    if (!font || strcmp(news.from, update_notes()) == 0)
+        return;
+    snprintf(news.from, sizeof(news.from), "%s", update_notes());
+    news.count = news.top = 0;
+    for (const char *s = news.from; *s;) {
+        int head = *s == 1;
+        s += head;
+        const char *end = s + strcspn(s, "\n");
+        char line[128] = "";
+        while (s < end) {
+            int n = strcspn(s, " \n");
+            char longer[128];
+            snprintf(longer, sizeof(longer), "%s%s%.*s", line, line[0] ? " " : "", n, s);
+            if (line[0] && vita2d_font_text_width(font_for(18), 18, longer) > width) {
+                news_add(line, head);
+                snprintf(line, sizeof(line), "%.*s", n, s);
+            } else {
+                snprintf(line, sizeof(line), "%s", longer);
+            }
+            s += n;
+            while (*s == ' ')
+                s++;
+        }
+        news_add(line, head);
+        s = *end ? end + 1 : end;
+    }
+}
+
+static void news_scroll(int by) {
+    int most = news.count - news.rows;
+    int top = news.top + by;
+    top = top > most ? most : top;
+    top = top < 0 ? 0 : top;
+    if (top != news.top)
+        sound_play(&snd_move);
+    news.top = top;
+}
+
+static void draw_news(int x, int y, int width, int rows) {
+    news_wrap(width - 20);
+    news.rows = rows;
+    for (int i = 0; i < rows && news.top + i < news.count; i++) {
+        int k = news.top + i;
+        text(x, y + i * 25, news.head[k] ? WHITE : GREY, news.head[k] ? 19 : 18, news.line[k]);
+    }
+    if (news.count > rows) {                    // there is more: a bar to show where you are
+        float h = rows * 25.0f;
+        vita2d_draw_rectangle(x + width - 4, y - 18, 4, h, RGBA8(255, 255, 255, 35));
+        vita2d_draw_rectangle(x + width - 4, y - 18 + h * news.top / news.count, 4, h * rows / news.count, GREY);
+    }
+}
+
+static void load_update_note(void) {
+    int size = 0;
+    char *data = read_file(UPDATE_NOTE, &size);
+    char text[64];
+    if (data) {
+        snprintf(text, sizeof(text), "%.*s", size, data);
+        sscanf(text, "%lld %23s", &update_checked, update_found);
+    }
+    free(data);
+}
+
+static void save_update_note(void) {
+    sceIoMkdir(DATA_DIR, 0777);
+    SceUID fd = sceIoOpen(UPDATE_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    char text[64];
+    int n = snprintf(text, sizeof(text), "%lld %s\n", update_checked, update_found);
+    sceIoWrite(fd, text, n);
+    sceIoClose(fd);
+}
+
+// Every frame. Looks when it is due, a little after starting, and notes what any look finds
+// (the ones from Settings too). Without Wi-Fi it tries again a minute later.
+static void auto_update(SceUInt64 now) {
+    static SceUInt64 next_try;
+    static int was = -1, ours;
+    int state = update_state();
+    if (!next_try)
+        next_try = now + 8000000;
+    if (was == UPDATE_CHECKING && state != UPDATE_CHECKING) {
+        if (state == UPDATE_CURRENT || state == UPDATE_AVAILABLE || state == UPDATE_NONE_PUBLISHED) {
+            update_checked = (long long)time(NULL);
+            snprintf(update_found, sizeof(update_found), "%s", state == UPDATE_AVAILABLE ? update_version() : "");
+            save_update_note();
+            if (ours && !update_open && update_waiting())
+                update_pop = 1;
+            notes_load();
+        }
+        ours = 0;
+    }
+    was = state;
+    if (!update_every || update_open || ours || repair_pop || repairing || now < next_try || state == UPDATE_INSTALLING || state == UPDATE_READY)
+        return;
+    next_try = now + 60000000;
+    long long past = (long long)time(NULL) - update_checked;
+    if (past >= 0 && past < EVERY_DAYS[update_every] * 86400LL)
+        return;
+    ours = 1;
+    update_check();
+    was = UPDATE_CHECKING;
+}
+
 static void update_input(unsigned pressed, const Touch *t) {
     int state = update_state();
-    if (t->tap)
-        pressed |= touch_in(t, 235, 140, 490, 260) ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+    int big = state == UPDATE_AVAILABLE, top = big ? 40 : 140, row = top + (big ? 402 : 222);
+    int left = big ? 170 : 235, width = big ? 620 : 490, height = big ? 464 : 280;
+    if (t->tap) {
+        if (touch_in(t, left, row - 30, width, 40))
+            pressed |= SCE_CTRL_RIGHT;                  // the "how often" row
+        else if (!touch_in(t, left, top, width, height))
+            pressed |= SCE_CTRL_CIRCLE;
+        else if (!big || t->y > row + 10)               // not while reading the notes
+            pressed |= SCE_CTRL_CROSS;
+    }
+    if (big) {
+        if (pressed & SCE_CTRL_UP)
+            news_scroll(-1);
+        if (pressed & SCE_CTRL_DOWN)
+            news_scroll(1);
+        if (t->step_y)
+            news_scroll(-t->step_y);
+    }
     if (state == UPDATE_INSTALLING)
         return;                             // let it finish
+    if (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) {
+        update_every = (update_every + ((pressed & SCE_CTRL_RIGHT) ? 1 : EVERY_CHOICES - 1)) % EVERY_CHOICES;
+        save_settings();
+        sound_play(&snd_move);
+    }
     if (pressed & SCE_CTRL_CIRCLE) {
         if (state != UPDATE_READY) {
             update_open = 0;
@@ -2087,6 +2400,8 @@ static void update_input(unsigned pressed, const Touch *t) {
         update_install();
     else if (state == UPDATE_READY)
         sceKernelExitProcess(0);        // the new one runs the next time PS5ita is opened
+    else if ((state == UPDATE_FAILED || state == UPDATE_OFFLINE) && repairing)
+        update_repair();
     else if (state == UPDATE_FAILED || state == UPDATE_OFFLINE)
         update_check();
     else if (state != UPDATE_CHECKING)
@@ -2096,10 +2411,13 @@ static void update_input(unsigned pressed, const Touch *t) {
 static void draw_update(void) {
     int state = update_state();
     vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 190));
-    vita2d_draw_rectangle(235, 140, 490, 260, RGBA8(36, 39, 46, 255));
-    text(265, 188, WHITE, 26, tr("Check for updates"));
+    int big = state == UPDATE_AVAILABLE, top = big ? 40 : 140, row = top + (big ? 402 : 222);
+    int x = big ? 200 : 265, wide = big ? 560 : 430;
+    vita2d_draw_rectangle(x - 30, top, wide + 60, big ? 464 : 280, RGBA8(36, 39, 46, 255));
+    text(x, top + 48, WHITE, 26, tr("Check for updates"));
     char line[96] = "";
     const char *says = "Checking...", *keys = "O: back";
+    vita2d_texture *first = tex_btn_o, *second = NULL;
     if (state == UPDATE_CURRENT) {
         says = "You have the newest version.";
     } else if (state == UPDATE_NONE_PUBLISHED) {
@@ -2108,22 +2426,28 @@ static void draw_update(void) {
         snprintf(line, sizeof(line), "%s  >  %s", "v" APP_VERSION, update_version());
         says = "A new version is available.";
         keys = "X: install     O: back";
+        first = tex_btn_x, second = tex_btn_o;
     } else if (state == UPDATE_INSTALLING) {
         says = "Downloading. Keep your Vita on.";
         keys = "";
     } else if (state == UPDATE_READY) {
         says = "Installed.";
         keys = "X: close PS5ita";
+        first = tex_btn_x;
     } else if (state == UPDATE_OFFLINE) {
         says = "Connect to Wi-Fi first.";
         keys = "X: try again     O: back";
+        first = tex_btn_x, second = tex_btn_o;
     } else if (state == UPDATE_FAILED) {
         says = "That didn't work. Nothing was changed.";
         keys = "X: try again     O: back";
+        first = tex_btn_x, second = tex_btn_o;
     }
-    wrapped_text(265, 244, 430, WHITE, 21, tr(says));
+    wrapped_text(x, top + (big ? 84 : 104), wide, WHITE, 21, tr(says));
     if (line[0])
-        text(265, 300, GREY, 21, line);
+        text(x, top + 116, GREY, 21, line);
+    if (big)
+        draw_news(x, top + 154, wide, 9);
     if (state == UPDATE_INSTALLING) {
         int done = update_percent();
         vita2d_draw_rectangle(265, 292, 430, 10, RGBA8(255, 255, 255, 45));
@@ -2131,7 +2455,36 @@ static void draw_update(void) {
         snprintf(line, sizeof(line), "%d%%", done);
         right_text(695, 332, GREY, 18, line);
     }
-    text(265, 372, GREY, 18, tr(keys));
+    if (state != UPDATE_INSTALLING) {
+        vita2d_draw_rectangle(x, row - 32, wide, 1, RGBA8(255, 255, 255, 45));
+        text(x, row, WHITE, 19, tr("Check automatically"));
+        char choice[64];
+        snprintf(choice, sizeof(choice), "<  %s  >", tr(EVERY_NAMES[update_every]));
+        right_text(x + wide, row, GREY, 19, choice);
+    }
+    hint_line(x, row + 40, GREY, 18, tr(keys), first, second);
+}
+
+// The pop-up on the home screen. "Hide" leaves it to the notification center.
+static void draw_update_pop(void) {
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 170));
+    vita2d_draw_rectangle(170, 60, 620, 424, RGBA8(36, 39, 46, 255));
+    text(200, 108, WHITE, 24, tr("A new version is available."));
+    char line[64];
+    snprintf(line, sizeof(line), "%s  >  %s", "v" APP_VERSION, update_found);
+    text(200, 142, GREY, 21, line);
+    draw_news(200, 186, 560, 9);
+    text(200, 428, GREY, 17, tr("Hidden, it waits in your notifications."));
+    hint_line(200, 462, WHITE, 18, tr("X: update     O: hide"), tex_btn_x, tex_btn_o);
+}
+
+// After an update by an older updater: the new files are still to be fetched.
+static void draw_repair_pop(void) {
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 170));
+    vita2d_draw_rectangle(230, 160, 500, 224, RGBA8(36, 39, 46, 255));
+    text(260, 208, WHITE, 24, tr("Finish updating"));
+    wrapped_text(260, 250, 440, GREY, 19, tr("A few new files are still to be downloaded."));
+    hint_line(260, 356, WHITE, 18, tr("X: download     O: later"), tex_btn_x, tex_btn_o);
 }
 
 // ---------------------------------------------------------------- notification center
@@ -2188,7 +2541,38 @@ static const char *note_sender(const Notif *n) {
     return strncmp(n->app, "NPXS", 4) == 0 ? "PS Vita" : n->app;
 }
 
-// Returns 1 when it should close.
+// Where opening it leads: a place (its own address), an installed app, or nowhere.
+static const char *note_uri(const Notif *n) {
+    static const struct { const char *app, *uri; } VITA[] = {
+        { "NPXS10008", "pstc:" }, { "NPXS10014", "psnmsg:" }, { "NPXS10004", "photo:" },
+        { "NPXS10009", "music:" }, { "NPXS10015", "settings_dlg:" },
+    };
+    if (strchr(n->open_uri, ':'))
+        return n->open_uri;
+    const char *app = n->open_app[0] ? n->open_app : n->app;
+    for (int i = 0; i < (int)(sizeof(VITA) / sizeof(VITA[0])); i++)
+        if (strcmp(app, VITA[i].app) == 0)
+            return VITA[i].uri;
+    return NULL;
+}
+
+static int note_game(const Notif *n) {
+    const char *app = n->open_app[0] ? n->open_app : n->app;
+    for (int i = 0; i < game_count; i++)
+        if (!games[i].is_store && !games[i].deleted && strcmp(games[i].id, app) == 0)
+            return i;
+    return -1;
+}
+
+static int note_opens(const Notif *n) {
+    return strcmp(n->app, UPDATE_APP) == 0 || note_uri(n) || note_game(n) >= 0;
+}
+
+#define FOOT_KEYS 4
+static const int FOOT_X[FOOT_KEYS + 1] = { 70, 250, 430, 690, 890 };
+static const char *FOOT_NAMES[FOOT_KEYS] = { "X: open", "Square: clear", "Triangle: clear all", "O: back" };
+
+// Returns 1 when it should close, 2 to open the selected one.
 static int center_input(unsigned pressed, const Touch *t) {
     int before = center.sel;
     if (pressed & SCE_CTRL_UP)
@@ -2208,7 +2592,28 @@ static int center_input(unsigned pressed, const Touch *t) {
         center.first = center.sel - NOTE_ROWS + 1;
     if (center.sel != before)
         sound_play(&snd_move);
-    return (pressed & SCE_CTRL_CIRCLE) || (t->tap && (t->y < 90 || t->y > 495));
+    if (t->tap && t->y > 495)                       // the names of the buttons can be tapped
+        for (int i = 0; i < FOOT_KEYS; i++)
+            if (t->x >= FOOT_X[i] - 20 && t->x < FOOT_X[i + 1] - 20)
+                pressed |= i == 0 ? SCE_CTRL_CROSS : i == 1 ? SCE_CTRL_SQUARE : i == 2 ? SCE_CTRL_TRIANGLE
+                                                                                       : SCE_CTRL_CIRCLE;
+    // a second tap on the selected row opens it
+    int again = t->tap && t->y >= NOTE_Y && t->y < NOTE_Y + NOTE_ROWS * NOTE_H && center.sel == before;
+    if (note_count && ((pressed & SCE_CTRL_SQUARE) || (pressed & SCE_CTRL_TRIANGLE))) {
+        if (pressed & SCE_CTRL_TRIANGLE)
+            notes_clear(0, note_count);
+        else
+            notes_clear(center.sel, 1);
+        if (center.sel >= note_count)
+            center.sel = note_count ? note_count - 1 : 0;
+        if (center.first > center.sel)
+            center.first = center.sel;
+        sound_play(&snd_enter);
+        return 0;
+    }
+    if (((pressed & SCE_CTRL_CROSS) || again) && center.sel < note_count && note_opens(&notes[center.sel]))
+        return 2;
+    return (pressed & SCE_CTRL_CIRCLE) || (t->tap && t->y < 90);
 }
 
 static void draw_center(void) {
@@ -2232,7 +2637,11 @@ static void draw_center(void) {
         fitted_text(100, y + 59, GREY, 18, 760, n->text);
     }
     vita2d_draw_rectangle(70, 497, 820, 1, RGBA8(255, 255, 255, 50));
-    text(70, 524, GREY, 18, tr("O: back"));
+    for (int i = 0; i < FOOT_KEYS; i++) {
+        int off = i < 3 && (!note_count || (i == 0 && !note_opens(&notes[center.sel])));
+        vita2d_texture *icons[FOOT_KEYS] = { tex_btn_x, tex_btn_square, tex_btn_triangle, tex_btn_o };
+        hint_line(FOOT_X[i], 524, off ? RGBA8(255, 255, 255, 60) : GREY, 18, tr(FOOT_NAMES[i]), icons[i], NULL);
+    }
 }
 
 #include "panels.h"
@@ -2263,12 +2672,15 @@ static void draw_menu_row(int slot, int on, const char *label) {
 
 static int is_open(const char *id);
 
+static int menu_no_hide;             // opened in a category tab: hiding is about the home row
+
 // What the menu offers for this game. "Move to ..." is there with category tabs on, and
 // "Close game" only when the game is open.
 static int menu_list(const Game *g, int *acts) {
     int n = 0;
     for (int a = ACT_PLAY; a <= ACT_DELETE; a++)
-        acts[n++] = a;
+        if (a != ACT_HIDE || !menu_no_hide)
+            acts[n++] = a;
     if (category_tabs && !g->is_store)
         acts[n++] = ACT_MOVE;
     if (is_open(g->id))
@@ -2561,7 +2973,8 @@ static void draw_search(void) {
     char hint[160];
     snprintf(hint, sizeof(hint), "%s     %s", tr("Square: delete     Triangle: space"),
              tr(search.naming ? "O: done" : "O: back"));
-    text(60, 530, GREY, 17, hint);
+    vita2d_texture *icons[3] = { tex_btn_square, tex_btn_triangle, tex_btn_o };
+    hint_parts(60, 530, GREY, 17, hint, icons, 3, 1);
 
     if (search.naming == 2) {               // where to find it, and how far along you are
         char typed[24];
@@ -2836,7 +3249,8 @@ static void draw_library(void) {
     char hint[200];
     snprintf(hint, sizeof(hint), "%s     %s     %s     %s", tr("Triangle: options"), tr("Square: sort"),
              tr(lib.sort == SORT_NAME ? "L / R: jump by letter" : "L / R: page"), tr("O: back"));
-    text(GRID_X, 533, GREY, 16, hint);
+    vita2d_texture *icons[4] = { tex_btn_triangle, tex_btn_square, NULL, tex_btn_o };
+    hint_parts(GRID_X, 533, GREY, 16, hint, icons, 4, 1);
 }
 
 // ---------------------------------------------------------------- covers, loaded off the drawing thread
@@ -3092,7 +3506,7 @@ static int ask_to_close(const char *id, const char *name, int game) {
         middle_text(322, WHITE, 20, "is still open. Close it?");
         if (game)
             middle_text(356, GREY, 17, "Anything you haven't saved in it will be lost.");
-        middle_text(426, GREY, 18, "X: close it     O: cancel");
+        hint_middle(480, 426, GREY, 18, "X: close it     O: cancel", tex_btn_x, tex_btn_o);
         vita2d_end_drawing();
         vita2d_swap_buffers();
     }
@@ -3200,8 +3614,8 @@ static void save_sure_picture(void) {
         return;
     shot_label(VALSURE_W / 2, 63, WHITE, 30, tr("Close this game?"), VALSURE_W - 30);
     shot_label(VALSURE_W / 2, 106, WHITE, 16, tr("Anything you haven't saved will be lost."), VALSURE_W - 30);
-    shot_label(118, 172, WHITE, 22, tr("X: close it"), 184);       // inside the two choices
-    shot_label(322, 172, WHITE, 22, tr("O: go back"), 184);
+    hint_middle(118, 172, WHITE, 22, tr("X: close it"), tex_btn_x, NULL);       // inside the two choices
+    hint_middle(322, 172, WHITE, 22, tr("O: go back"), tex_btn_o, NULL);
     vita2d_end_drawing();
     vita2d_wait_rendering_done();
     const uint8_t *pixels = vita2d_texture_get_datap(canvas);
@@ -3359,7 +3773,7 @@ static void save_menu_picture(int playing_now) {
             vita2d_draw_rectangle(x, SHOT_Y, SHOT_COVER, SHOT_COVER, RGBA8(40, 46, 66, 255));
         shot_label(x + SHOT_COVER / 2, SHOT_Y + SHOT_COVER + 30, WHITE, 16, other->title, SHOT_COVER + 12);
     }
-    shot_label(480, 520, GREY, 17, tr("X: choose     O: resume"), 800);
+    hint_middle(480, 520, GREY, 17, tr("X: choose     O: resume"), tex_btn_x, tex_btn_o);
     save_canvas(canvas, VALMENU_PATH, &head, sizeof(head));
     save_sure_picture();
 }
@@ -3465,6 +3879,7 @@ int main(void) {
     sceIoMkdir(DATA_DIR, 0777);
     sceIoMkdir(DATA_DIR "/ui", 0777);
     sceIoMkdir(DATA_DIR "/audio", 0777);
+    sceIoMkdir(DATA_DIR "/fonts", 0777);
     font = load_font("app0:assets/fonts/sst_medium.ttf");
     tex_overlay = load_png("app0:assets/ui/background_overlay.png");
     tex_outline = load_png("app0:assets/ui/cover_selected_outline.png");
@@ -3473,6 +3888,10 @@ int main(void) {
     tex_psvita = load_png("app0:assets/ui/catpsvita.png");
     tex_search = load_png("app0:assets/ui/search.png");
     tex_settings = load_png("app0:assets/ui/settings.png");
+    tex_btn_x = load_png("app0:assets/ui/button_x.png");
+    tex_btn_o = load_png("app0:assets/ui/button_o.png");
+    tex_btn_square = load_png("app0:assets/ui/button_square.png");
+    tex_btn_triangle = load_png("app0:assets/ui/button_triangle.png");
 
     tex_startup = load_png("app0:assets/ui/startupbg.png");
     tex_heart = load_png("app0:assets/ui/Heart_Unselected.png");
@@ -3522,6 +3941,9 @@ int main(void) {
     int fresh_boot = sceIoGetstat(BOOT_NOTE, &note) >= 0;
     load_playing(fresh_boot);
     take_val_times();
+    load_update_note();
+    notes_load();
+    repair_pop = update_missing_files();
     int welcome = welcome_mode == WELCOME_ALWAYS || (welcome_mode == WELCOME_FIRST_BOOT && fresh_boot);
     if (fresh_boot && !welcome)
         sceIoRemove(BOOT_NOTE);
@@ -3612,6 +4034,7 @@ int main(void) {
                         selected = i;
                 scroll = selected;
                 shown = -1;
+                anim_forget();
                 if (view_count)
                     request_art(view[selected]);
             }
@@ -3634,6 +4057,7 @@ int main(void) {
                     selected = i;
             scroll = selected;
             shown = -1;
+            anim_forget();
             if (view_count)
                 request_art(view[selected]);
             away_with[0] = 0;
@@ -3645,6 +4069,7 @@ int main(void) {
             look_at = (look_at + 1) % game_count;
             games[look_at].running = !games[look_at].is_store && is_open(games[look_at].id);
         }
+        auto_update(this_frame);
         SceUInt64 frame_us = this_frame - last_frame;
         // After being away, VAL has play time for us, a moment after we are back.
         static int times_in;
@@ -3741,6 +4166,49 @@ int main(void) {
         }
         if ((pressed || touch.tap) && intro_t < INTRO_END)
             intro_t = INTRO_END;          // any button or a tap skips the intro
+        int calm = !launch_in && !cc.open && !center.open && !in_settings && !search.open &&
+                   !lib.open && !menu_open && intro_t >= INTRO_END;
+        int finishing = repair_pop && calm, popped = update_pop && calm && !finishing;
+        if (finishing) {
+            int go = (pressed & SCE_CTRL_CROSS) || (touch.tap && touch_in(&touch, 230, 320, 250, 64));
+            if (go || (pressed & SCE_CTRL_CIRCLE) || (touch.tap && !touch_in(&touch, 230, 160, 500, 224))) {
+                repair_pop = 0;
+                sound_play(go ? &snd_enter : &snd_back);
+                if (go) {
+                    cards_close();
+                    in_settings = 1;
+                    settings_open();
+                    repairing = 1;
+                    update_open = 1;
+                    update_repair();
+                }
+            }
+            pressed = 0;
+            memset(&touch, 0, sizeof(touch));
+        }
+        if (popped) {                       // it has the buttons and the screen
+            if (pressed & SCE_CTRL_UP)
+                news_scroll(-1);
+            if (pressed & SCE_CTRL_DOWN)
+                news_scroll(1);
+            if (touch.step_y)
+                news_scroll(-touch.step_y);
+            int inside = touch.tap && touch_in(&touch, 170, 60, 620, 424);
+            int go = (pressed & SCE_CTRL_CROSS) || (inside && touch.y > 436);
+            if (go || (pressed & SCE_CTRL_CIRCLE) || (touch.tap && !inside)) {
+                update_pop = 0;
+                sound_play(go ? &snd_enter : &snd_back);
+                if (go) {
+                    cards_close();
+                    in_settings = 1;
+                    settings_open();
+                    update_open = 1;
+                    update_check();
+                }
+            }
+            pressed = 0;
+            memset(&touch, 0, sizeof(touch));
+        }
         if (launch_in) {
             pressed = 0;
             memset(&touch, 0, sizeof(touch));
@@ -3829,9 +4297,24 @@ int main(void) {
             continue;
         }
         if (center.open) {
-            if (center_input(pressed, &touch)) {
+            int out = center_input(pressed, &touch);
+            if (out) {
                 center.open = 0;
-                sound_play(&snd_back);
+                sound_play(out == 2 ? &snd_enter : &snd_back);
+                if (out == 2) {
+                    const Notif *n = &notes[center.sel];
+                    if (strcmp(n->app, UPDATE_APP) == 0) {
+                        in_settings = 1;
+                        settings_open();
+                        update_open = 1;
+                        update_check();
+                    } else if (note_uri(n)) {
+                        open_vita_app(note_uri(n));
+                    } else {                                // as if PLAY was pressed
+                        launch_game = note_game(n);
+                        launch_in = ready_to_start(launch_game);
+                    }
+                }
             }
             vita2d_start_drawing();
             vita2d_clear_screen();
@@ -4027,6 +4510,7 @@ int main(void) {
                 launch_in = ready_to_start(launch_game);
             } else if (what == LIB_OPTIONS) {
                 menu_game = lib.list[lib.sel];
+                menu_no_hide = 0;
                 menu_open = 1;
                 menu_row = 0;
                 sound_play(&snd_enter);
@@ -4200,6 +4684,7 @@ int main(void) {
         }
         if ((pressed & SCE_CTRL_TRIANGLE) && view_count && !item(selected)->is_store) {
             menu_game = view[selected];
+            menu_no_hide = tab == TAB_GAMES || tab == TAB_HOMEBREW || tab == TAB_PSP;
             menu_open = 1;
             menu_row = 0;
             sound_play(&snd_enter);
@@ -4396,6 +4881,10 @@ int main(void) {
         if (note_text && font)
             text(940 - vita2d_font_text_width(font_for(17), 17, note_text), 528, GREY, 17, note_text);
         cards_draw(cards_game);
+        if (finishing && repair_pop)
+            draw_repair_pop();
+        if (popped && update_pop)
+            draw_update_pop();
         if (menu_open)
             draw_menu(&games[menu_game], menu_row);
         draw_opening(launch_in, launch_game, 0);

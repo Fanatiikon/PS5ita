@@ -27,7 +27,10 @@ enum { UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_AVAILABLE, UPDATE_INSTALLING, UPD
        UPDATE_NONE_PUBLISHED, UPDATE_OFFLINE, UPDATE_FAILED };
 void update_check(void);
 void update_install(void);          // only after UPDATE_AVAILABLE
+void update_repair(void);           // gets the files of this version that aren't here yet
+int update_missing_files(void);     // 1 if there are any: an update by an older updater
 int update_state(void);
+const char *update_notes(void);    // what is new in it, once UPDATE_AVAILABLE
 int update_percent(void);           // how far the download is, 0 to 100
 const char *update_version(void);   // the version found, e.g. "v1.2.0"
 

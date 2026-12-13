@@ -276,6 +276,16 @@ def icons():
         ring(d, 16, 16, 7.5, ink, 3)
     icon('button_o.png', 32, circle)
 
+    def square(d):
+        d.ellipse(s(2, 2, 30, 30), fill=(196, 197, 202, 255))
+        box(d, 9.5, 9.5, 22.5, 22.5, 1, ink, 3)
+    icon('button_square.png', 32, square)
+
+    def triangle(d):
+        d.ellipse(s(2, 2, 30, 30), fill=(196, 197, 202, 255))
+        line(d, [(16, 8.5), (23, 21), (9, 21), (16, 8.5)], ink, 2.8)
+    icon('button_triangle.png', 32, triangle)
+
     def power(d):
         d.ellipse(s(0, 0, 54, 54), fill=(255, 255, 255, 28))
         ring(d, 27, 27, 26, (255, 255, 255, 90), 1)

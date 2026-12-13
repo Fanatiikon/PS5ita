@@ -14,6 +14,10 @@ typedef struct {
 // with its size and checksum.
 int release_parse(const char *json, const char *asset, Release *out);
 
+// The release's description as plain lines, without the markdown and without the
+// "How to update" part. A heading starts with \1.
+void release_notes(const char *json, char *out, int room);
+
 // 1 if version `tag` ("v1.2.0") is newer than `current` ("1.1.0").
 int release_newer(const char *tag, const char *current);
 

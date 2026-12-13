@@ -16,6 +16,7 @@
 #include "artwork.h"
 #include "i18n.h"
 #include "release.h"
+#include "vpk.h"
 
 #define KEY_FILE     "ux0:data/MyShell/config/steamgriddb.key"     // saved there by MyShell
 #define OWN_KEY      "ux0:data/PS5ita/steamgriddb.key"             // typed into PS5ita
@@ -656,13 +657,44 @@ static void download(CURL *curl, const Job *job) {
 // ---------------------------------------------------------------- updates
 
 #define LATEST_URL   "https://api.github.com/repos/Fanatiikon/PS5ita/releases/latest"
-// Not "eboot.bin": versions before 2.0 take that one, and their install can't run this
-// program. They have to install the new VPK instead.
-#define ASSET        "eboot2.bin"
+// The whole VPK: the program and the pictures, sounds and font that come with it. (The
+// releases still carry eboot2.bin, which versions up to 2.2.2 take instead.)
+#define ASSET        "PS5ita.vpk"
 #define DOWNLOAD_URL "https://github.com/Fanatiikon/PS5ita/releases/download/%s/" ASSET
-#define PROGRAM      "ux0:app/PS5ITA001/eboot.bin"
+#define APP_DIR      "ux0:app/PS5ITA001/"
+#define PROGRAM      APP_DIR "eboot.bin"
+#define THIS_URL     "https://api.github.com/repos/Fanatiikon/PS5ita/releases/tags/v" APP_VERSION
+
+// Files that arrived with newer releases. Updaters up to 2.2.2 only replace the program, so
+// after one of those they are still to be fetched. Add to this when a release adds files.
+static const char *ADDED[] = { "assets/ui/button_square.png", "assets/ui/button_triangle.png" };
+#define ADDED_COUNT (int)(sizeof(ADDED) / sizeof(ADDED[0]))
+
+int update_missing_files(void) {
+    for (int i = 0; i < ADDED_COUNT; i++) {
+        char path[160];
+        SceIoStat st;
+        snprintf(path, sizeof(path), "app0:%s", ADDED[i]);
+        if (sceIoGetstat(path, &st) < 0)
+            return 1;
+    }
+    return 0;
+}
+
+// Whether the package has all of them. Without this, a release that lacks them would be
+// installed again and again.
+static int has_added(const Buffer *b) {
+    int found = 0, left = 0;
+    size_t at = 0;
+    VpkFile file;
+    while (vpk_next(b->data, b->size, &at, &left, &file) == 1)
+        for (int i = 0; i < ADDED_COUNT; i++)
+            found += strcmp(file.name, ADDED[i]) == 0;
+    return found == ADDED_COUNT;
+}
 
 static Release latest;
+static char latest_notes[2048];
 static volatile int update_now = UPDATE_CHECKING;
 
 static void check_for_update(CURL *curl) {
@@ -674,14 +706,16 @@ static void check_for_update(CURL *curl) {
         update_now = UPDATE_FAILED;
     else if (!release_parse((const char *)b.data, ASSET, &latest))
         update_now = UPDATE_NONE_PUBLISHED;
-    else
+    else {
+        release_notes((const char *)b.data, latest_notes, sizeof(latest_notes));
         update_now = release_newer(latest.tag, APP_VERSION) ? UPDATE_AVAILABLE : UPDATE_CURRENT;
+    }
     free(b.data);
 }
 
-// The download must be exactly the file GitHub described, and a Vita program.
+// The download must be exactly the file GitHub described, and a zip file.
 static int genuine(const Buffer *b) {
-    if (!b->data || b->size != (size_t)latest.size || b->size < 4 || memcmp(b->data, "SCE", 4) != 0)
+    if (!b->data || b->size != (size_t)latest.size || b->size < 4 || memcmp(b->data, "PK\3\4", 4) != 0)
         return 0;
     unsigned char sum[SHA256_DIGEST_LENGTH];
     char hex[2 * SHA256_DIGEST_LENGTH + 1];
@@ -701,22 +735,106 @@ static void log_update(const char *step, int result) {
     sceIoClose(fd);
 }
 
-// Writes the new program next to the old one, then swaps them. The old one is kept as .old.
+// Whether the file there already holds exactly this.
+static int unchanged(const char *path, const uint8_t *data, int size) {
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0 || (int)st.st_size != size)
+        return 0;
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return 0;
+    uint8_t *old = malloc(size ? size : 1);
+    int same = old && sceIoRead(fd, old, size) == size && memcmp(old, data, size) == 0;
+    free(old);
+    sceIoClose(fd);
+    return same;
+}
+
+// Every folder on the way to a file inside the app.
+static void make_folders(const char *path) {
+    char folder[192];
+    for (const char *slash = path + strlen(APP_DIR); (slash = strchr(slash, '/')) != NULL; slash++) {
+        snprintf(folder, sizeof(folder), "%.*s", (int)(slash - path), path);
+        sceIoMkdir(folder, 0777);
+    }
+}
+
+static int write_new(const char *path, const uint8_t *data, int size) {
+    SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0) {
+        log_update("creating a new file", fd);
+        return 0;
+    }
+    int written = sceIoWrite(fd, data, size);
+    int result = sceIoClose(fd);
+    if (result < 0 || written != size) {
+        log_update("writing a new file", written < 0 ? written : result);
+        sceIoRemove(path);
+        return 0;
+    }
+    return 1;
+}
+
+#define MAX_CHANGED 200
+
+// Unpacks what changed next to the old files, then swaps them in, the program last: until
+// every file is written nothing is touched. The old program is kept as .old.
+// Your own pictures, sounds and fonts are in ux0:data/PS5ita, which this never touches.
 static int put_in_place(const Buffer *b) {
     // A running app's own folder is locked. Letting go of app0: unlocks it; nothing more can
     // be read from the app's files after this, so PS5ita has to be closed afterwards.
     int result = sceAppMgrUmount("app0:");
     if (result < 0)
         log_update("unlocking the app folder", result);
-    SceUID fd = sceIoOpen(PROGRAM ".new", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-    if (fd < 0) {
-        log_update("creating the new file", fd);
-        return 0;
+
+    static char changed[MAX_CHANGED][128];
+    int count = 0, program = 0, good = 1, left = 0, more;
+    size_t at = 0;
+    VpkFile file;
+    while (good && (more = vpk_next(b->data, b->size, &at, &left, &file)) != 0) {
+        if (more < 0) {
+            log_update("reading the package", count);
+            good = 0;
+        } else if (vpk_wanted(file.name)) {
+            char path[192], fresh[200];
+            snprintf(path, sizeof(path), APP_DIR "%s", file.name);
+            snprintf(fresh, sizeof(fresh), "%s.new", path);
+            uint8_t *data = vpk_unpack(&file);
+            int is_program = strcmp(file.name, "eboot.bin") == 0;
+            if (!data || (is_program && (file.size < 4 || memcmp(data, "SCE", 4) != 0))) {
+                log_update("unpacking a file", count);
+                good = 0;
+            } else if (is_program || !unchanged(path, data, file.size)) {
+                make_folders(path);
+                if (count >= MAX_CHANGED || !write_new(fresh, data, file.size)) {
+                    good = 0;
+                } else if (is_program) {
+                    program = 1;
+                } else {
+                    snprintf(changed[count++], sizeof(changed[0]), "%s", file.name);
+                }
+            }
+            free(data);
+        }
     }
-    int written = sceIoWrite(fd, b->data, b->size);
-    result = sceIoClose(fd);
-    if (result < 0 || written != (int)b->size) {
-        log_update("writing the new file", written < 0 ? written : result);
+    good = good && program;
+
+    for (int i = 0; i < count; i++) {
+        char path[192], fresh[200];
+        snprintf(path, sizeof(path), APP_DIR "%s", changed[i]);
+        snprintf(fresh, sizeof(fresh), "%s.new", path);
+        if (good) {
+            sceIoRemove(path);
+            result = sceIoRename(fresh, path);
+            if (result < 0) {
+                log_update("moving a new file in", result);
+                good = 0;
+            }
+        }
+        if (!good)
+            sceIoRemove(fresh);
+    }
+    if (!good) {
         sceIoRemove(PROGRAM ".new");
         return 0;
     }
@@ -736,18 +854,29 @@ static int put_in_place(const Buffer *b) {
     return 1;
 }
 
-static void install_update(CURL *curl) {
+static void install_update(CURL *curl, int repair) {
     char url[256];
     snprintf(url, sizeof(url), DOWNLOAD_URL, latest.tag);
     Buffer b;
     expected = latest.size;
     int code = fetch(curl, url, 0, &b);
     expected = 0;
-    int good = code == 200 && genuine(&b);
+    int good = code == 200 && genuine(&b) && (!repair || has_added(&b));
     if (code == 200 && !good)
         log_update("download did not match, size", (int)b.size);
     update_now = good && put_in_place(&b) ? UPDATE_READY : UPDATE_FAILED;
     free(b.data);
+}
+
+static void repair_files(CURL *curl) {
+    Buffer b;
+    int code = fetch(curl, THIS_URL, 0, &b);
+    int found = code == 200 && release_parse((const char *)b.data, ASSET, &latest);
+    free(b.data);
+    if (found)
+        install_update(curl, 1);
+    else
+        update_now = UPDATE_FAILED;
 }
 
 // ---------------------------------------------------------------- thread
@@ -837,8 +966,10 @@ static int artwork_thread(SceSize args, void *argp) {
                 update_now = UPDATE_OFFLINE;
             else if (job.update == 1)
                 check_for_update(curl);
+            else if (job.update == 2)
+                install_update(curl, 0);
             else
-                install_update(curl);
+                repair_files(curl);
             continue;
         }
         if (!job.force) {
@@ -913,6 +1044,16 @@ void update_install(void) {
     percent = 0;
     update_now = UPDATE_INSTALLING;
     enqueue_update(2);
+}
+
+const char *update_notes(void) {
+    return latest_notes;
+}
+
+void update_repair(void) {
+    percent = 0;
+    update_now = UPDATE_INSTALLING;
+    enqueue_update(3);
 }
 
 int update_percent(void) {

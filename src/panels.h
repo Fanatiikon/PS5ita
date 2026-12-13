@@ -410,7 +410,7 @@ static void cards_draw(const Game *g) {
             draw_scaled(g->cover, 70, 70 + down, 80, 80, (unsigned)(255 * a));
         fitted_text(170, 120 + down, faded(WHITE, a), 30, 700, g->title);
         text(70, 448 + down, faded(GREY, a), 17, g->id);
-        text(70, 524 + down, faded(GREY, a), 18, tr("X: play     O: back"));
+        hint_line(70, 524 + down, faded(GREY, a), 18, tr("X: play     O: back"), tex_btn_x, tex_btn_o);
     }
 
     char value[3][48];

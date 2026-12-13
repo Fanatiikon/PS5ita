@@ -59,6 +59,74 @@ int release_parse(const char *json, const char *asset, Release *out) {
     return 0;
 }
 
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+void release_notes(const char *json, char *out, int room) {
+    int n = 0, start = 1;
+    out[0] = 0;
+    const char *v = value_of(json, NULL, "body");
+    if (!v || *v != '"')
+        return;
+    for (v++; *v && *v != '"' && n < room - 5; v++) {
+        unsigned c = (unsigned char)*v;
+        if (c == '\\' && v[1]) {
+            c = (unsigned char)*++v;
+            if (c == 'n')
+                c = '\n';
+            else if (c == 't')
+                c = ' ';
+            else if (c == 'r')
+                continue;
+            else if (c == 'u') {
+                unsigned code = 0;
+                for (int k = 0; k < 4 && hex_digit(v[1]) >= 0; k++)
+                    code = code * 16 + hex_digit(*++v);
+                if (code >= 0x80) {                 // as UTF-8
+                    if (code >= 0x800) {
+                        out[n++] = 0xE0 | (code >> 12);
+                        out[n++] = 0x80 | ((code >> 6) & 0x3F);
+                    } else {
+                        out[n++] = 0xC0 | (code >> 6);
+                    }
+                    out[n++] = 0x80 | (code & 0x3F);
+                    start = 0;
+                    continue;
+                }
+                c = code;
+            }
+        }
+        if (start && c == '#') {
+            while (v[1] == '#')
+                v++;
+            while (v[1] == ' ')
+                v++;
+            if (strncmp(v + 1, "How to update", 13) == 0)
+                break;
+            out[n++] = 1;
+            start = 0;
+            continue;
+        }
+        if ((c == '*' && v[1] == '*') || c == '`') {
+            if (c == '*')
+                v++;
+            continue;
+        }
+        if (c == '\n') {
+            if (n && out[n - 1] != '\n')            // no empty lines
+                out[n++] = '\n';
+            start = 1;
+            continue;
+        }
+        out[n++] = c;
+        start = 0;
+    }
+    while (n && out[n - 1] == '\n')
+        n--;
+    out[n] = 0;
+}
+
 int release_newer(const char *tag, const char *current) {
     int a[3] = { 0 }, b[3] = { 0 };
     if (*tag == 'v' || *tag == 'V')

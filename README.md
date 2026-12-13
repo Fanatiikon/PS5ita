@@ -85,8 +85,9 @@ The copy of Vita Auto Launcher that PS5ita installs is in `val/app`. To put a ne
 
 - Pictures: `ux0:data/PS5ita/ui/`
 - Sounds: `ux0:data/PS5ita/audio/` (WAV, 16-bit stereo, 44.1 kHz)
+- Font: `ux0:data/PS5ita/fonts/sst_medium.ttf`
 
-For example, `ux0:data/PS5ita/ui/startupbg.png` replaces the background. Then close PS5ita completely and open it again. Your files stay when you update or reinstall; delete one to get the original back. Pictures can be at most 1024×1024.
+For example, `ux0:data/PS5ita/ui/startupbg.png` replaces the background. Then close PS5ita completely and open it again. Your files stay when you update or reinstall; delete one to get the original back. Don't edit the files inside the app's own folder: updates replace those. Pictures can be at most 1024×1024.
 
 The rest of this section is for building PS5ita with your artwork included.
 
