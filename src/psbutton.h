@@ -5,7 +5,7 @@
 #include <psp2/shellutil.h>
 #include "cover.h"
 
-#define PS_TAP_US 400000        // shorter than this is a press, not a hold
+#define PS_TAP_US 700000        // shorter than this is a press, not a hold
 #define PS_GAP_US 300000        // a second press this soon means the home screen
 
 static volatile int ps_pressed;             // for the main loop to pick up
