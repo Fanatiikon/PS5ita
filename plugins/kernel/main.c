@@ -679,6 +679,7 @@ static int ps_watch_thread(SceSize args, void *argp) {
     // now": on this 32-bit clock a long-past time looks like a future one after 36 minutes,
     // and every press was ignored for the next 36.
     uint32_t woke_at = last - WAKE_QUIET_US;
+    int keep = 0;
     while (!stopping) {
         SceCtrlData pad;
         memset(&pad, 0, sizeof(pad));
@@ -708,6 +709,9 @@ static int ps_watch_thread(SceSize args, void *argp) {
         if (down && !was_down) {
             down_at = now;
             during_start = (launching || over_app) && starting_app();
+            // The launcher is on its way, under our cover: a press mustn't lift it, or
+            // LiveArea shows until the launcher is asked for again. (A second press does.)
+            keep = covering && !tapped && !resuming && !over_app && (with_logo || asked_by == shell_pid);
             // a press that closes the menu, or the second of two. (The cover itself
             // doesn't spoil a press: after Resume it outlasts what it was hiding.)
             spoiled = starting_app() || menu_open || tapped || now - woke_at < WAKE_QUIET_US ||
@@ -723,7 +727,9 @@ static int ps_watch_thread(SceSize args, void *argp) {
             // whether a second press follows, which lifts this again. Over an app, wait
             // until it does leave (about a tenth of a second): if it has PS locked it
             // stays, and mustn't be blacked out.
-            if (app_front) {
+            if (keep) {
+                                        // covered already, and it stays as it is
+            } else if (app_front) {
                 leave_until = now + PS_LEAVE_US;
                 leave_wanted = 1;
             } else {
@@ -744,8 +750,8 @@ static int ps_watch_thread(SceSize args, void *argp) {
         }
         if (down)
             leave_wanted = 0;
-        if (down && covering && !starting_app())
-            covering = 0;
+        if (down && covering && !starting_app() && !(keep && now - down_at < PS_TAP_US))
+            covering = 0;                   // (held, the system's own menu has to be seen)
         uint32_t pressed = pad.buttons & ~old_buttons;
         old_buttons = pad.buttons;
         static uint32_t flash_since;

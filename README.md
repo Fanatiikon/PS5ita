@@ -21,7 +21,8 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 - Game cards beside PLAY showing time played, when you last played and the game's size
 - Games that are still open show a spinning wheel and **RESUME**, and can be closed from the options menu
 - Sort the Game Library by name, last played or time played
-- Optional category tabs: Favorites, PS Vita, Games, Homebrew and PSP, with "Move to" in the options menu
+- Optional category tabs: Favorites, PS Vita, Games, Homebrew and PSP, with "Move to" in the options menu. Empty tabs hide themselves
+- Optional: lists the PSP games in your ISO folder without a bubble for each ([how](#psp-games-without-bubbles))
 - The game's tile grows into its artwork when you start it, and the artwork stays up while it loads
 - A pause menu over LiveArea (PS once in a big game): Resume, Close, or switch to a recent game, with touch
 - PSP games (Adrenaline) start and close cleanly
@@ -29,11 +30,18 @@ Recorded on a real PS Vita. [Watch the full video](https://github.com/Fanatiikon
 - Starts in about 1.5 seconds on a Vita 1000
 - Installs its own plugins for you, from Settings, and asks if they need updating
 - Hide apps from the home row until you play them again, or delete them
-- Updates itself from this page: **Settings → Check for updates**
+- Updates itself from this page: **Settings → Check for updates**, and can check by itself and tell you
+- A notification center you can open things from and clear
 - A profile with a name and picture, and an optional profile screen
 - Cover art, backgrounds and animated covers from SteamGridDB
 - Shortcuts to Vita Settings, restart and the [VitaForge](https://www.gamebrew.org/wiki/VitaForge) store
 - English, Spanish, Portuguese, German, Italian and Polish (translations not yet checked by native speakers)
+
+## PSP games without bubbles
+
+Turn on **Settings → Library → PSP games without bubbles** (off by default), and every game in `ux0:pspemu/ISO` shows up in PS5ita.
+
+You need [Adrenaline](https://github.com/TheOfficialFloW/Adrenaline) and **one** PSP game bubble made with Adrenaline Bubble Manager. PS5ita borrows that bubble: it points it at the game you choose, and puts it back afterwards. Tested with `.iso` files; `.cso` should work but hasn't been tried on a Vita.
 
 ## With Vita Auto Launcher
 
@@ -55,7 +63,7 @@ With it you also get:
 
 It comes with its own PS5-style artwork and sounds. For cover art, add your [SteamGridDB key](#cover-art).
 
-New versions install from the Vita: **Settings → Check for updates**. Only the program is replaced, so your artwork and settings stay as they are. (The `eboot2.bin` on the releases page is what the updater downloads; you don't need it.)
+New versions install from the Vita: **Settings → Check for updates**. The program and its built-in artwork and sounds are replaced; your settings, cover art and the files in `ux0:data/PS5ita/` stay as they are. (The `eboot2.bin` on the releases page is for older versions' updaters; you don't need it.)
 
 ### Coming from 1.x
 

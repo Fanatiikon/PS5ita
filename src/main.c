@@ -23,6 +23,7 @@
 #include "i18n.h"
 #include "notif.h"
 #include "release.h"
+#include "pspiso.h"
 
 // A system app has about 55 MB to spare, for this and for every picture on screen.
 // An animated cover alone takes 7 MB of this.
@@ -79,6 +80,7 @@ typedef struct {
     int hidden;              // not on the home row until it is played again
     int running;             // it is open right now
     int kind, usual_kind;    // KIND_..., as chosen and as it looked when found
+    char iso[128];           // a PSP disc image with no bubble of its own; id is its disc ID
 } Game;
 
 // The tabs they can be sorted into
@@ -296,6 +298,10 @@ static vita2d_texture *make_cover(const char *id, int is_store) {
         tex = load_png(path);
         if (!tex) {
             snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/icon0.png", id);
+            tex = load_png(path);
+        }
+        if (!tex) {                     // from a disc image
+            snprintf(path, sizeof(path), DATA_DIR "/psp/%s.png", id);
             tex = load_png(path);
         }
     }
@@ -559,6 +565,240 @@ static int kind_of(const char *id) {
     return sceIoGetstat(path, &st) >= 0 ? KIND_PSP : KIND_HOMEBREW;
 }
 
+// ---- PSP games without bubbles
+//
+// The disc images in the ISO folder are listed as games, and all are started through one
+// Adrenaline Bubble Manager bubble: before starting one we write its path into the
+// bubble's data/boot.bin, and afterwards put back what was there.
+
+#define PSP_ISO_DIR  "ux0:pspemu/ISO"
+#define PSP_ICONS    DATA_DIR "/psp"
+#define PSP_STATE    DATA_DIR "/psp.txt"           // the bubble, and the disc last started
+#define PSP_BACKUP   DATA_DIR "/psp_helper.bin"    // there while the bubble is changed
+#define BOOT_SIZE    320
+#define BOOT_PATH    0x40
+
+static int psp_direct;           // Settings > Library
+static char psp_helper[10];      // the bubble we borrow
+static char psp_last[10];        // the disc we last started through it
+static int psp_pointed;          // and whether it still points there
+
+static int write_all(const char *path, const void *data, int size) {
+    SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0)
+        return 0;
+    int done = sceIoWrite(fd, data, size);
+    sceIoClose(fd);
+    return done == size;
+}
+
+static void boot_file(const char *id, char *path, int room) {
+    snprintf(path, room, "ux0:app/%.9s/data/boot.bin", id);
+}
+
+// Reads a bubble's note of what to start. 0 if it isn't a Bubble Manager bubble.
+static int read_boot(const char *id, uint8_t *boot) {
+    char path[64];
+    boot_file(id, path, sizeof(path));
+    int size = 0;
+    uint8_t *data = read_file(path, &size);
+    int ok = data && size == BOOT_SIZE && memcmp(data, "ABB", 4) == 0;
+    if (ok) {
+        memcpy(boot, data, BOOT_SIZE);
+        boot[BOOT_SIZE - 1] = 0;
+    }
+    free(data);
+    return ok;
+}
+
+// Only a bubble that starts a disc image will do: others are set up differently.
+static int can_borrow(const char *id) {
+    uint8_t boot[BOOT_SIZE];
+    if (!read_boot(id, boot))
+        return 0;
+    const char *at = (const char *)boot + BOOT_PATH;
+    int n = strlen(at);
+    return n > 4 && (strcasecmp(at + n - 4, ".iso") == 0 || strcasecmp(at + n - 4, ".cso") == 0);
+}
+
+static void psp_save(void) {
+    char line[32];
+    int n = snprintf(line, sizeof(line), "%.9s %.9s\n", psp_helper, psp_last[0] ? psp_last : "-");
+    sceIoMkdir(DATA_DIR, 0777);
+    write_all(PSP_STATE, line, n);
+}
+
+static void psp_load(void) {
+    int size = 0;
+    char *data = read_file(PSP_STATE, &size);
+    if (data && size >= 11) {
+        memcpy(psp_helper, data, 9);
+        if (size >= 19)
+            memcpy(psp_last, data + 10, 9);
+    }
+    free(data);
+    SceIoStat st;
+    psp_pointed = sceIoGetstat(PSP_BACKUP, &st) >= 0;
+}
+
+static int psp_find_helper(void) {
+    if (psp_helper[0] && (psp_pointed || can_borrow(psp_helper)))
+        return 1;
+    psp_helper[0] = 0;
+    SceUID dir = sceIoDopen("ux0:app");
+    if (dir < 0)
+        return 0;
+    SceIoDirent entry;
+    memset(&entry, 0, sizeof(entry));
+    while (sceIoDread(dir, &entry) > 0) {
+        if (strlen(entry.d_name) != 9 || !can_borrow(entry.d_name))
+            continue;
+        // the ones Bubble Manager names itself first, the lowest of them
+        int ours = strncmp(entry.d_name, "PSPEMU", 6) == 0, had = strncmp(psp_helper, "PSPEMU", 6) == 0;
+        if (!psp_helper[0] || (ours && !had) || (ours == had && strcmp(entry.d_name, psp_helper) < 0))
+            snprintf(psp_helper, sizeof(psp_helper), "%.9s", entry.d_name);
+    }
+    sceIoDclose(dir);
+    if (psp_helper[0])
+        psp_save();
+    return psp_helper[0] != 0;
+}
+
+static Game *psp_game(const char *id) {
+    for (int i = 0; i < game_count; i++)
+        if (games[i].iso[0] && !games[i].deleted && strcmp(games[i].id, id) == 0)
+            return &games[i];
+    return NULL;
+}
+
+// The app that runs for this game: itself, or the borrowed bubble.
+static const char *run_id(const char *id) {
+    return psp_game(id) ? psp_helper : id;
+}
+
+// Points the bubble at a disc.
+static int psp_point(const Game *g) {
+    uint8_t boot[BOOT_SIZE];
+    if (!read_boot(psp_helper, boot))
+        return 0;
+    if (!psp_pointed) {
+        sceIoMkdir(DATA_DIR, 0777);
+        if (!write_all(PSP_BACKUP, boot, BOOT_SIZE))
+            return 0;                           // never change what we can't put back
+        psp_pointed = 1;
+    }
+    memset(boot + BOOT_PATH, 0, BOOT_SIZE - BOOT_PATH);
+    snprintf((char *)boot + BOOT_PATH, BOOT_SIZE - BOOT_PATH, "%s", g->iso);
+    char path[64];
+    boot_file(psp_helper, path, sizeof(path));
+    if (!write_all(path, boot, BOOT_SIZE))
+        return 0;
+    snprintf(psp_last, sizeof(psp_last), "%.9s", g->id);
+    psp_save();
+    return 1;
+}
+
+// Once the bubble isn't running, it gets its own game back.
+static void psp_settle(void) {
+    SceUID pid = -1;
+    if (!psp_pointed || !psp_helper[0] || sceAppMgrGetIdByName(&pid, psp_helper) >= 0)
+        return;
+    int size = 0;
+    uint8_t *data = read_file(PSP_BACKUP, &size);
+    char path[64];
+    boot_file(psp_helper, path, sizeof(path));
+    if (data && size == BOOT_SIZE && !write_all(path, data, size)) {
+        free(data);
+        return;                                 // try again another time
+    }
+    free(data);
+    sceIoRemove(PSP_BACKUP);
+    psp_pointed = 0;
+}
+
+static int has_cover_art(const char *id);
+
+// Lists what is in the ISO folder, or takes it off the list again. Returns whether
+// anything changed. announce: ask for artwork for what is new.
+static int psp_apply(int announce) {
+    int changed = 0, on = psp_direct && psp_find_helper();
+    // While the emulator runs, the discs may not be readable: nothing is gone then. (The
+    // same as for an open game: its tile mustn't vanish until it is closed.)
+    SceUID pid = -1;
+    int running = (psp_helper[0] && sceAppMgrGetIdByName(&pid, psp_helper) >= 0) ||
+                  sceAppMgrGetIdByName(&pid, "PSPEMUCFW") >= 0;
+    for (int i = 0; i < game_count; i++) {
+        int gone;
+        SceIoStat st;
+        char path[64];
+        if (games[i].iso[0]) {
+            gone = !on || (sceIoGetstat(games[i].iso, &st) < 0 && !running);
+        } else if (!games[i].is_store && psp_helper[0] && strcmp(games[i].id, psp_helper) == 0) {
+            snprintf(path, sizeof(path), "ux0:app/%.9s/sce_sys/param.sfo", games[i].id);
+            gone = on || (sceIoGetstat(path, &st) < 0 && sceAppMgrGetIdByName(&(SceUID){ -1 }, games[i].id) < 0);
+        } else {
+            continue;
+        }
+        if (gone != !!games[i].deleted) {
+            games[i].deleted = gone;
+            changed = 1;
+        }
+    }
+    SceUID dir = on ? sceIoDopen(PSP_ISO_DIR) : -1;
+    if (dir < 0)
+        return changed;
+    sceIoMkdir(DATA_DIR, 0777);
+    sceIoMkdir(PSP_ICONS, 0777);
+    SceIoDirent entry;
+    memset(&entry, 0, sizeof(entry));
+    while (sceIoDread(dir, &entry) > 0 && game_count < MAX_GAMES - 1) {
+        int n = strlen(entry.d_name);
+        char path[128];
+        if (n < 5 || (strcasecmp(entry.d_name + n - 4, ".iso") && strcasecmp(entry.d_name + n - 4, ".cso")) ||
+            snprintf(path, sizeof(path), PSP_ISO_DIR "/%s", entry.d_name) >= (int)sizeof(path))
+            continue;
+        int known = 0;
+        for (int i = 0; i < game_count && !known; i++) {
+            uint8_t boot[BOOT_SIZE];
+            if (games[i].iso[0])
+                known = !games[i].deleted && strcasecmp(games[i].iso, path) == 0;
+            else if (games[i].kind == KIND_PSP && !games[i].deleted && strcmp(games[i].id, psp_helper) &&
+                     read_boot(games[i].id, boot))      // it has a bubble of its own
+                known = strcasecmp((const char *)boot + BOOT_PATH, path) == 0;
+        }
+        if (known)
+            continue;
+        Game g;
+        memset(&g, 0, sizeof(g));
+        char id[10], icon[64];
+        if (!psp_iso_read(path, id, g.title, sizeof(g.title), PSP_ICONS "/new.png"))
+            continue;
+        snprintf(g.id, sizeof(g.id), "%s", id);
+        snprintf(g.iso, sizeof(g.iso), "%s", path);
+        g.kind = g.usual_kind = KIND_PSP;
+        snprintf(icon, sizeof(icon), PSP_ICONS "/%s.png", id);
+        sceIoRemove(icon);
+        sceIoRename(PSP_ICONS "/new.png", icon);
+        int at = 0;
+        while (at < game_count && (games[at].is_store || strcmp(games[at].id, id)))
+            at++;
+        if (at < game_count) {                  // the same disc again, maybe under a new name
+            if (games[at].iso[0] && games[at].deleted) {
+                snprintf(games[at].iso, sizeof(games[at].iso), "%s", path);
+                games[at].deleted = 0;
+                changed = 1;
+            }
+            continue;
+        }
+        games[game_count++] = g;
+        if (announce && !has_cover_art(g.id))
+            artwork_request(g.id, g.title, 0);
+        changed = 1;
+    }
+    sceIoDclose(dir);
+    return changed;
+}
+
 // Fills in the game installed under this name. 0 if it isn't one we list.
 static int read_game(const char *id, Game *g) {
     if (strlen(id) != 9 || strcmp(id, SELF_ID) == 0)
@@ -593,6 +833,9 @@ static void find_games(void) {
         if (read_game(entry.d_name, &games[game_count]))
             game_count++;
     sceIoDclose(dir);
+    psp_load();
+    psp_settle();
+    psp_apply(0);
     qsort(games, game_count, sizeof(Game), by_title);
     order_by_recent();
     add_store_tile();
@@ -606,7 +849,8 @@ static int is_open(const char *id);
 static int refresh_games(void) {
     int changed = 0;
     for (int i = 0; i < game_count; i++) {
-        if (games[i].is_store)
+        if (games[i].is_store || games[i].iso[0] ||
+            (psp_direct && psp_helper[0] && strcmp(games[i].id, psp_helper) == 0))      // psp_apply's
             continue;
         char path[160];
         snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", games[i].id);
@@ -640,6 +884,7 @@ static int refresh_games(void) {
         changed = 1;
     }
     sceIoDclose(dir);
+    changed |= psp_apply(1);
     return changed;
 }
 
@@ -661,20 +906,23 @@ static Game *item(int i) {
     return &games[view[i]];
 }
 
-// Which tabs there are, in the order they are shown. PSP only if there is something in it.
+// Which tabs there are, in the order they are shown. Empty ones are left out; PS Vita is
+// always there.
 static int shown_tabs(int *list) {
+    int has[TAB_COUNT] = { 0 };
+    has[TAB_VITA] = 1;
+    for (int i = 0; i < game_count; i++) {
+        if (games[i].deleted)
+            continue;
+        if (games[i].favorite)
+            has[TAB_FAVORITES] = 1;
+        if (category_tabs && !games[i].is_store)
+            has[TAB_GAMES + games[i].kind - KIND_GAME] = 1;
+    }
     int n = 0;
-    list[n++] = TAB_FAVORITES;
-    list[n++] = TAB_VITA;
-    if (!category_tabs)
-        return n;
-    list[n++] = TAB_GAMES;
-    list[n++] = TAB_HOMEBREW;
-    for (int i = 0; i < game_count; i++)
-        if (!games[i].is_store && !games[i].deleted && games[i].kind == KIND_PSP) {
-            list[n++] = TAB_PSP;
-            break;
-        }
+    for (int tab = 0; tab < TAB_COUNT; tab++)
+        if (has[tab])
+            list[n++] = tab;
     return n;
 }
 
@@ -891,14 +1139,14 @@ static void take_val_times(void) {
             ;
         if (strcmp(id, next) != 0) {            // lines for one game come in runs
             if (total)
-                add_play_time(id, total);
+                add_play_time(psp_last[0] && strcmp(id, psp_helper) == 0 ? psp_last : id, total);
             memcpy(id, next, sizeof(id));
             total = 0;
         }
         total += seconds;
     }
     if (total)
-        add_play_time(id, total);
+        add_play_time(psp_last[0] && strcmp(id, psp_helper) == 0 ? psp_last : id, total);
     free(data);
 }
 
@@ -1159,6 +1407,7 @@ static void draw_battery(float a) {
 static Notif notes[NOTIF_MAX];
 static int note_count;
 static char note_seen[24];                     // newer than this: show the red dot
+static int plugins_wrong;                      // installed, but not the ones we bring: red dot
 
 // ---- looking for a new PS5ita by itself
 #define UPDATE_NOTE  DATA_DIR "/updatecheck.txt"   // when we last looked, and the version found
@@ -1173,6 +1422,8 @@ static int update_pop;                         // the pop-up about it is waiting
 #define CLEARED_MAX  200
 static int repair_pop, repairing;              // files of this version are missing: offered once a start
 #define UPDATE_APP   "PS5UPDATE"               // marks our own line in the notification center
+#define PLUGINS_APP  "PS5PLUGINS"              // and the one about the plugins
+static char plugins_since[24];                 // when we first saw they were wrong, this run
 
 static int update_waiting(void) {
     return update_found[0] && release_newer(update_found, APP_VERSION);
@@ -1189,35 +1440,56 @@ static struct {
     float x, y, w, h;
 } top_hit[TOP_COUNT];        // where each one was last drawn, for touch
 
-static void notes_load(void) {
-    int size = 0;
-    uint8_t *db = read_file(NOTIF_DB, &size);
-    if (db) {
-        note_count = notif_parse(db, size, notes, NOTIF_MAX);
-        free(db);
-    }
-    if (!update_waiting())
-        return;
-    Notif own = { .app = UPDATE_APP, .title = "PS5ita" };
-    time_t when = (time_t)update_checked;
+static void stamp(char *out, int room, time_t when) {      // as the Vita writes its own times
     struct tm *utc = gmtime(&when);
     if (utc)
-        strftime(own.time, sizeof(own.time), "%Y-%m-%d %H:%M:%S.000", utc);
-    snprintf(own.text, sizeof(own.text), tr("PS5ita %s is available."), update_found);
+        strftime(out, room, "%Y-%m-%d %H:%M:%S.000", utc);
+}
+
+// Puts a line of our own among the Vita's, newest first.
+static void note_add(const Notif *own) {
     int at = 0;
-    while (at < note_count && strcmp(notes[at].time, own.time) > 0)
+    while (at < note_count && strcmp(notes[at].time, own->time) > 0)
         at++;
     if (at >= NOTIF_MAX)
         return;
     if (note_count < NOTIF_MAX)
         note_count++;
     memmove(&notes[at + 1], &notes[at], (note_count - 1 - at) * sizeof(Notif));
-    notes[at] = own;
+    notes[at] = *own;
 }
 
 // What a notification is remembered by once cleared.
 static void note_key(const Notif *n, char *key, int room) {
-    snprintf(key, room, "%s %s\n", n->app, strcmp(n->app, UPDATE_APP) ? n->time : update_found);
+    snprintf(key, room, "%s %s\n", n->app,
+             strcmp(n->app, UPDATE_APP) == 0 ? update_found : strcmp(n->app, PLUGINS_APP) == 0 ? APP_VERSION : n->time);
+}
+
+static void notes_drop_cleared(void);
+
+static void notes_load(void) {
+    int size = 0;
+    uint8_t *db = read_file(NOTIF_DB, &size);
+    note_count = 0;
+    if (db) {
+        note_count = notif_parse(db, size, notes, NOTIF_MAX);
+        free(db);
+    }
+    if (update_waiting()) {
+        Notif own = { .app = UPDATE_APP, .title = "PS5ita" };
+        stamp(own.time, sizeof(own.time), (time_t)update_checked);
+        snprintf(own.text, sizeof(own.text), tr("PS5ita %s is available."), update_found);
+        note_add(&own);
+    }
+    if (plugins_wrong) {
+        Notif own = { .app = PLUGINS_APP, .title = "PS5ita" };
+        if (!plugins_since[0])
+            stamp(plugins_since, sizeof(plugins_since), time(NULL));
+        snprintf(own.time, sizeof(own.time), "%s", plugins_since);
+        snprintf(own.text, sizeof(own.text), "%s", tr("Update your plugins!"));
+        note_add(&own);
+    }
+    notes_drop_cleared();
 }
 
 static void notes_drop_cleared(void) {
@@ -1366,7 +1638,7 @@ static void draw_top_bar(float a, int tab) {
     draw_scaled(tex_settings, gear - 13.5f * k, mid_y - 13.5f * k, 27 * k, 27 * k, (unsigned)(255 * a));
     if (top_focus == TOP_SEARCH)
         draw_scaled(tex_search_sel, search - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
-    if (update_waiting())
+    if (update_waiting() || plugins_wrong)
         draw_disc(gear + 13 * k, mid_y - 11 * k, 5, faded(RGBA8(235, 70, 70, 255), a));
     if (top_focus == TOP_GEAR)
         draw_scaled(tex_gear_sel, gear - 25 * k, mid_y - 25 * k, 50 * k, 50 * k, 255);
@@ -1676,6 +1948,8 @@ static void load_settings(void) {
         category_tabs = cfg[8] - '0';
     if (cfg && size >= 11 && cfg[10] >= '0' && cfg[10] < '0' + EVERY_CHOICES)
         update_every = cfg[10] - '0';
+    if (cfg && size >= 13 && (cfg[12] == '0' || cfg[12] == '1'))
+        psp_direct = cfg[12] - '0';
     free(cfg);
 }
 
@@ -1685,8 +1959,8 @@ static void save_settings(void) {
     if (fd < 0)
         return;
     char out[16];
-    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language, home_limit,
-                     category_tabs, update_every);
+    int n = snprintf(out, sizeof(out), "%d\n%d\n%d\n%d\n%d\n%d\n%d\n", welcome_mode, animations_on, language,
+                     home_limit, category_tabs, update_every, psp_direct);
     sceIoWrite(fd, out, n);
     sceIoClose(fd);
 }
@@ -1714,6 +1988,7 @@ static void add_avatars(const char *folder, int own) {
 
 static void val_look(void) {
     st.val = val_state();
+    plugins_wrong = st.val == VAL_OTHER_VERSION;
     st.val_cover = st.val == VAL_NONE || val_has_cover();
     snprintf(st.val_version, sizeof(st.val_version), "%s", st.val == VAL_NONE ? "" : val_version());
 }
@@ -1751,7 +2026,7 @@ static int page_rows(void) {
     if (st.section == SEC_VAL)
         return 3;
     return st.section < 0 ? SEC_COUNT
-           : st.section == SEC_PROFILE || st.section == SEC_ARTWORK || st.section == SEC_LIBRARY ? 2 : 1;
+           : st.section == SEC_LIBRARY ? 3 : st.section == SEC_PROFILE || st.section == SEC_ARTWORK ? 2 : 1;
 }
 
 static int pick_count(void) {
@@ -1987,8 +2262,20 @@ static int settings_update(unsigned pressed, const Touch *t) {
             return SETTINGS_EDIT_NAME;
         open_picker(PICK_AVATAR);
     } else if (st.section == SEC_LIBRARY) {
+        st.val_problem = NULL;
         if (st.row == 0) {
             open_picker(PICK_LIMIT);
+        } else if (st.row == 2) {
+            if (!psp_direct && !psp_find_helper()) {
+                st.val_problem = "Make one PSP game bubble with Adrenaline Bubble Manager first.";
+            } else {
+                psp_direct = !psp_direct;
+                save_settings();
+                psp_apply(1);
+                load_favorites();
+                load_hidden();
+                load_kinds();
+            }
         } else {
             category_tabs = !category_tabs;
             save_settings();
@@ -2166,6 +2453,9 @@ static void draw_settings(void) {
         settings_row_draw(SEC_VITA, tex_settings, tr("Vita apps"), tr("Settings, browser, photos, music and more"), NULL);
         settings_row_draw(SEC_VAL, tex_sec[SEC_EXPERIENCE], "PS5ita plugins", tr("Start your Vita straight into PS5ita"),
                           tr(st.val == VAL_NONE ? "Not installed" : st.val == VAL_OTHER_VERSION ? "Update" : "Installed"));
+        if (plugins_wrong && SEC_VAL >= st.first && SEC_VAL < st.first + LIST_ROWS && font)
+            draw_disc(160 + vita2d_font_text_width(font_for(20), 20, "PS5ita plugins"),
+                      LIST_Y + (SEC_VAL - st.first) * LIST_ROW + 17, 5, RGBA8(235, 70, 70, 255));
         // an update only replaces the program, so older installs may not have the icon
         settings_row_draw(SEC_UPDATE, tex_sec[SEC_UPDATE] ? tex_sec[SEC_UPDATE] : tex_settings, tr("Check for updates"), tr("Get the newest PS5ita"),
                           update_waiting() ? update_found : "v" APP_VERSION);
@@ -2185,6 +2475,10 @@ static void draw_settings(void) {
                           tr("The rest are in the Game Library"), tr(LIMIT_NAMES[home_limit]));
         settings_row_draw(1, tex_sec[SEC_LIBRARY], tr("Category tabs"), tr("Separate games, homebrew and PSP"),
                           tr(category_tabs ? "On" : "Off"));
+        settings_row_draw(2, tex_sec[SEC_LIBRARY], tr("PSP games without bubbles"), tr("Every disc in your ISO folder"),
+                          tr(psp_direct ? "On" : "Off"));
+        if (st.val_problem)
+            wrapped_text(93, LIST_Y + 3 * LIST_ROW + 36, 774, WHITE, 18, tr(st.val_problem));
     } else if (st.section == SEC_ARTWORK) {
         settings_row_draw(0, tex_sec[SEC_ARTWORK], tr("Animated covers"), tr("Moving covers for the game you're on"),
                           tr(animations_on ? "On" : "Off"));
@@ -2204,6 +2498,9 @@ static void draw_settings(void) {
                           tr(none ? "Start your Vita straight into PS5ita"
                              : st.val == VAL_NEWER ? "A newer version is installed" : "PS5ita plugins"),
                           version);
+        if (plugins_wrong && st.first == 0 && font)     // on the Update button
+            draw_disc(160 + vita2d_font_text_width(font_for(20), 20, tr(val_verb())), LIST_Y + 17, 5,
+                      RGBA8(235, 70, 70, 255));
         settings_row_draw(1, tex_sec[SEC_EXPERIENCE], tr("Black cover"), tr("Hide LiveArea between screens"),
                           tr(st.val_cover ? "On" : "Off"));
         settings_row_draw(2, tex_sec[SEC_EXPERIENCE], tr("Uninstall"), tr("Go back to LiveArea"), NULL);
@@ -2233,6 +2530,46 @@ static void draw_settings(void) {
     text(245, 519, WHITE, 16, tr("Back"));
     if (st.picker)
         draw_picker();
+}
+
+// ---------------------------------------------------------------- the plugin question
+// Asked where you are, not in Settings: the same question and the same installing.
+
+static int plugin_ask;
+
+static void ask_plugins(void) {
+    val_look();
+    st.val_problem = NULL;
+    open_picker(PICK_VAL_WARN);
+    plugin_ask = 1;
+}
+
+static void plugins_input(unsigned pressed, const Touch *t) {
+    if (st.val_todo || st.picker) {
+        settings_update(pressed, t);        // the question, then installing, then "restart?"
+    } else if (!st.val_problem || (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE)) || t->tap) {
+        plugin_ask = 0;
+        st.val_problem = NULL;
+        notes_load();                       // its line goes once they are right
+    }
+}
+
+static void draw_plugins(void) {
+    if (st.picker && !st.val_todo) {
+        draw_picker();
+        return;
+    }
+    vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 190));
+    vita2d_draw_rectangle(235, 160, 490, 224, RGBA8(36, 39, 46, 255));
+    text(265, 208, WHITE, 26, "PS5ita plugins");
+    if (st.val_todo) {
+        text(265, 264, WHITE, 19, tr("Please wait..."));
+        vita2d_draw_rectangle(265, 292, 430, 10, RGBA8(255, 255, 255, 45));
+        vita2d_draw_rectangle(265, 292, 430 * job.shown / 100, 10, WHITE);
+    } else if (st.val_problem) {
+        wrapped_text(265, 264, 430, WHITE, 19, tr(st.val_problem));
+        hint_line(265, 356, WHITE, 18, tr("O: back"), tex_btn_o, NULL);
+    }
 }
 
 // ---------------------------------------------------------------- updates
@@ -2360,6 +2697,22 @@ static void auto_update(SceUInt64 now) {
     was = UPDATE_CHECKING;
 }
 
+// Closes PS5ita after an update. With a new enough plugin it comes back by itself; without,
+// the new one runs the next time it is opened.
+static void close_updated(void) {
+    if (plugin_version >= VALCOVER_HAS_REOPEN) {
+        sceIoMkdir("ux0:data/VitaAutoLauncher", 0777);
+        SceUID note = sceIoOpen(REOPEN_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (note >= 0) {
+            sceIoClose(note);
+            valCoverBoot(5000);             // the logo, not LiveArea, on the way
+            sceKernelDelayThread(100000);
+        }
+    }
+    ps_button_release();
+    sceKernelExitProcess(0);
+}
+
 static void update_input(unsigned pressed, const Touch *t) {
     int state = update_state();
     int big = state == UPDATE_AVAILABLE, top = big ? 40 : 140, row = top + (big ? 402 : 222);
@@ -2399,7 +2752,7 @@ static void update_input(unsigned pressed, const Touch *t) {
     if (state == UPDATE_AVAILABLE)
         update_install();
     else if (state == UPDATE_READY)
-        sceKernelExitProcess(0);        // the new one runs the next time PS5ita is opened
+        close_updated();
     else if ((state == UPDATE_FAILED || state == UPDATE_OFFLINE) && repairing)
         update_repair();
     else if (state == UPDATE_FAILED || state == UPDATE_OFFLINE)
@@ -2432,7 +2785,7 @@ static void draw_update(void) {
         keys = "";
     } else if (state == UPDATE_READY) {
         says = "Installed.";
-        keys = "X: close PS5ita";
+        keys = plugin_version >= VALCOVER_HAS_REOPEN ? "X: restart PS5ita" : "X: close PS5ita";
         first = tex_btn_x;
     } else if (state == UPDATE_OFFLINE) {
         says = "Connect to Wi-Fi first.";
@@ -2565,7 +2918,7 @@ static int note_game(const Notif *n) {
 }
 
 static int note_opens(const Notif *n) {
-    return strcmp(n->app, UPDATE_APP) == 0 || note_uri(n) || note_game(n) >= 0;
+    return strcmp(n->app, UPDATE_APP) == 0 || strcmp(n->app, PLUGINS_APP) == 0 || note_uri(n) || note_game(n) >= 0;
 }
 
 #define FOOT_KEYS 4
@@ -2679,7 +3032,7 @@ static int menu_no_hide;             // opened in a category tab: hiding is abou
 static int menu_list(const Game *g, int *acts) {
     int n = 0;
     for (int a = ACT_PLAY; a <= ACT_DELETE; a++)
-        if (a != ACT_HIDE || !menu_no_hide)
+        if ((a != ACT_HIDE || !menu_no_hide) && (a != ACT_DELETE || !g->iso[0]))
             acts[n++] = a;
     if (category_tabs && !g->is_store)
         acts[n++] = ACT_MOVE;
@@ -2693,13 +3046,11 @@ static int menu_rows(const Game *g) {
     return menu_list(g, acts);
 }
 
-// Games to Homebrew to (for a PSP one) PSP, and round again.
+// A PSP game goes between PSP and Games. Anything else between Games and Homebrew.
 static int next_kind(const Game *g) {
-    if (g->kind == KIND_GAME)
-        return KIND_HOMEBREW;
-    if (g->kind == KIND_HOMEBREW && g->usual_kind == KIND_PSP)
-        return KIND_PSP;
-    return KIND_GAME;
+    if (g->usual_kind == KIND_PSP)
+        return g->kind == KIND_PSP ? KIND_GAME : KIND_PSP;
+    return g->kind == KIND_GAME ? KIND_HOMEBREW : KIND_GAME;
 }
 
 static void draw_menu(const Game *g, int row) {
@@ -3440,13 +3791,17 @@ static int is_a_game(const char *id) {
 
 static int is_open(const char *id) {
     SceUID pid = -1;
+    if (psp_game(id))       // the bubble is open, and it is this disc it was given
+        return psp_pointed && strcmp(id, psp_last) == 0 && sceAppMgrGetIdByName(&pid, psp_helper) >= 0;
     return sceAppMgrGetIdByName(&pid, id) >= 0;
 }
 
 // The first app, other than us and the one being started, that is still open.
 static const char *open_app(const char *starting, const char **name) {
     for (int i = 0; i < game_count; i++)
-        if (!games[i].is_store && strcmp(games[i].id, starting) && is_open(games[i].id)) {
+        // (While the bubble is pointed at a disc, the disc's own line stands for it.)
+        if (!games[i].is_store && strcmp(games[i].id, starting) &&
+            !(psp_pointed && strcmp(games[i].id, psp_helper) == 0) && is_open(games[i].id)) {
             *name = games[i].title;
             return games[i].id;
         }
@@ -3468,6 +3823,10 @@ static int ask_to_close(const char *id, const char *name, int game) {
     vita2d_texture *icon = load_png(path);
     if (!icon) {
         snprintf(path, sizeof(path), "ux0:app/%.9s/sce_sys/icon0.png", id);
+        icon = load_png(path);
+    }
+    if (!icon) {
+        snprintf(path, sizeof(path), DATA_DIR "/psp/%.9s.png", id);
         icon = load_png(path);
     }
     if (icon)
@@ -3537,10 +3896,11 @@ static int close_others(const char *starting) {
             return 1;
         if (!ask_to_close(id, name, is_a_game(id)))
             return 0;
-        int result = sceAppMgrDestroyAppByName(id);
+        const char *run = run_id(id);
+        int result = sceAppMgrDestroyAppByName(run);
         if (result < 0)
             return 1;                   // couldn't: the Vita will ask instead
-        wait_until_closed(id, name);
+        wait_until_closed(run, name);
     }
     return 1;
 }
@@ -3736,12 +4096,13 @@ static void save_menu_picture(int playing_now) {
     if (!font || !cover_installed())
         return;
     ValMenuHeader head = { VALMENU_MAGIC };
-    snprintf(head.game, sizeof(head.game), "%.9s", games[playing_now].id);
+    snprintf(head.game, sizeof(head.game), "%.9s", run_id(games[playing_now].id));
     head.box[0] = (ValMenuBox){ 205, 140, 260, 58 };
     head.box[1] = (ValMenuBox){ 495, 140, 260, 58 };
     int shown[VALMENU_GAMES];
     for (int i = 0; i < game_count && head.count < VALMENU_GAMES; i++) {    // they are in the order played
-        if (i == playing_now || games[i].is_store || games[i].is_library || games[i].hidden)
+        if (i == playing_now || games[i].is_store || games[i].is_library || games[i].hidden ||
+            games[i].deleted || games[i].iso[0])        // (the plugin can't start a disc)
             continue;
         cover_now(&games[i]);
         shown[head.count] = i;
@@ -3786,7 +4147,10 @@ static int ready_to_start(int g) {
 
 static void launch(int g) {
     char uri[48];
-    snprintf(uri, sizeof(uri), "psgm:play?titleid=%s", games[g].id);
+    const char *run = games[g].iso[0] ? psp_helper : games[g].id;
+    if (games[g].iso[0] && !is_open(games[g].id) && !psp_point(&games[g]))
+        return;
+    snprintf(uri, sizeof(uri), "psgm:play?titleid=%s", run);
     if (!games[g].is_store)
         note_played(games[g].id);
     if (games[g].hidden) {              // played again: back on the home row
@@ -3799,11 +4163,10 @@ static void launch(int g) {
     sceIoRemove(VAL_TIMING);            // it puts it back if it is there to do the timing
     SceUID told = sceIoOpen(LAUNCHED_NOTE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (told >= 0) {
-        sceIoWrite(told, games[g].id, strlen(games[g].id));
+        sceIoWrite(told, run, strlen(run));
         sceIoClose(told);
     }
-    if (!games[g].is_store)
-        save_menu_picture(g);
+    save_menu_picture(g);      // the Store too: it closes us like a big game does
     // With VAL's kernel plugin installed, the screen stays black instead of showing
     // LiveArea until the game draws. Without the plugin these calls do nothing.
     SceIoStat no_cover;
@@ -3942,6 +4305,7 @@ int main(void) {
     load_playing(fresh_boot);
     take_val_times();
     load_update_note();
+    plugins_wrong = val_state() == VAL_OTHER_VERSION;
     notes_load();
     repair_pop = update_missing_files();
     int welcome = welcome_mode == WELCOME_ALWAYS || (welcome_mode == WELCOME_FIRST_BOOT && fresh_boot);
@@ -3986,11 +4350,7 @@ int main(void) {
         }
     } else if (val_state() == VAL_OTHER_VERSION) {
         // Starting up with plugins that aren't ours, such as Vita Auto Launcher's own.
-        in_settings = 1;
-        settings_open();
-        st.section = st.section_row = SEC_VAL;
-        st.row = 0;
-        open_picker(PICK_VAL_WARN);
+        ask_plugins();
     }
     if (view_count)
         request_art(view[selected]);
@@ -4020,6 +4380,8 @@ int main(void) {
             char on[10] = "";
             if (view_count && !item(selected)->is_library)
                 snprintf(on, sizeof(on), "%.9s", item(selected)->id);
+            if (sceKernelGetSystemTimeWide() - launch_done > 30000000)
+                psp_settle();
             if (refresh_games()) {
                 load_favorites();
                 load_hidden();
@@ -4167,7 +4529,7 @@ int main(void) {
         if ((pressed || touch.tap) && intro_t < INTRO_END)
             intro_t = INTRO_END;          // any button or a tap skips the intro
         int calm = !launch_in && !cc.open && !center.open && !in_settings && !search.open &&
-                   !lib.open && !menu_open && intro_t >= INTRO_END;
+                   !update_open && !plugin_ask && !lib.open && !menu_open && intro_t >= INTRO_END;
         int finishing = repair_pop && calm, popped = update_pop && calm && !finishing;
         if (finishing) {
             int go = (pressed & SCE_CTRL_CROSS) || (touch.tap && touch_in(&touch, 230, 320, 250, 64));
@@ -4176,8 +4538,6 @@ int main(void) {
                 sound_play(go ? &snd_enter : &snd_back);
                 if (go) {
                     cards_close();
-                    in_settings = 1;
-                    settings_open();
                     repairing = 1;
                     update_open = 1;
                     update_repair();
@@ -4200,8 +4560,6 @@ int main(void) {
                 sound_play(go ? &snd_enter : &snd_back);
                 if (go) {
                     cards_close();
-                    in_settings = 1;
-                    settings_open();
                     update_open = 1;
                     update_check();
                 }
@@ -4210,6 +4568,15 @@ int main(void) {
             memset(&touch, 0, sizeof(touch));
         }
         if (launch_in) {
+            pressed = 0;
+            memset(&touch, 0, sizeof(touch));
+        }
+        // The update box and the plugin question have the buttons wherever they are up.
+        if (!cc.open && !in_settings && (update_open || plugin_ask)) {
+            if (update_open)
+                update_input(pressed, &touch);
+            else
+                plugins_input(pressed, &touch);
             pressed = 0;
             memset(&touch, 0, sizeof(touch));
         }
@@ -4229,6 +4596,9 @@ int main(void) {
                         request_art(view[selected]);
                 }
                 center.open = lib.open = menu_open = menu_confirm = on_top = 0;
+                update_open = 0;
+                if (!st.val_todo)
+                    plugin_ask = 0;
                 cards_close();
                 if (go == CC_GO_NOTES) {
                     center_open();
@@ -4243,7 +4613,7 @@ int main(void) {
             }
             pressed = 0;
             memset(&touch, 0, sizeof(touch));
-        } else if ((pressed & SCE_CTRL_START) && !search.open && !menu_open && !update_open) {
+        } else if ((pressed & SCE_CTRL_START) && !search.open && !menu_open && !update_open && !plugin_ask) {
             cc_open();
             sound_play(&snd_enter);
             pressed = 0;
@@ -4298,17 +4668,21 @@ int main(void) {
         }
         if (center.open) {
             int out = center_input(pressed, &touch);
-            if (out) {
+            if (center.sel >= note_count)
+                center.sel = note_count ? note_count - 1 : 0;
+            if (out == 2 && strcmp(notes[center.sel].app, UPDATE_APP) == 0) {
+                sound_play(&snd_enter);
+                update_open = 1;
+                update_check();
+            } else if (out == 2 && strcmp(notes[center.sel].app, PLUGINS_APP) == 0) {
+                sound_play(&snd_enter);
+                ask_plugins();
+            } else if (out) {
                 center.open = 0;
                 sound_play(out == 2 ? &snd_enter : &snd_back);
                 if (out == 2) {
                     const Notif *n = &notes[center.sel];
-                    if (strcmp(n->app, UPDATE_APP) == 0) {
-                        in_settings = 1;
-                        settings_open();
-                        update_open = 1;
-                        update_check();
-                    } else if (note_uri(n)) {
+                    if (note_uri(n)) {
                         open_vita_app(note_uri(n));
                     } else {                                // as if PLAY was pressed
                         launch_game = note_game(n);
@@ -4319,6 +4693,10 @@ int main(void) {
             vita2d_start_drawing();
             vita2d_clear_screen();
             draw_center();
+            if (update_open)
+                draw_update();
+            else if (plugin_ask)
+                draw_plugins();
             panels_draw();
             vita2d_end_drawing();
             vita2d_swap_buffers();
@@ -4480,12 +4858,12 @@ int main(void) {
                 } else if (act == ACT_CLOSE) {
                     sound_play(&snd_enter);
                     if (ask_to_close(games[menu_game].id, games[menu_game].title, 1) &&
-                        sceAppMgrDestroyAppByName(games[menu_game].id) >= 0) {
+                        sceAppMgrDestroyAppByName(run_id(games[menu_game].id)) >= 0) {
                         if (strcmp(playing, games[menu_game].id) == 0) {
                             playing[0] = 0;
                             save_playing();
                         }
-                        wait_until_closed(games[menu_game].id, games[menu_game].title);
+                        wait_until_closed(run_id(games[menu_game].id), games[menu_game].title);
                         cover_hide();                 // Vita Auto Launcher covers the screen
                     }
                 } else {
@@ -4702,6 +5080,18 @@ int main(void) {
             launch(launch_game);
         }
 
+        // the last thing on this tab has left it, and the tab with it
+        if (!tab_shown(tab)) {
+            tab = TAB_VITA;
+            build_view(tab);
+            selected = view_count > 1 ? 1 : 0;
+            scroll = selected;
+            if (on_top >= TOP_TAB && on_top < TOP_TAB + TAB_COUNT)
+                on_top = TOP_TAB + tab;
+            if (view_count)
+                request_art(view[selected]);
+        }
+
         scroll += (selected - scroll) * ease(0.25f);
 
         int current = view_count ? view[selected] : -1;
@@ -4871,9 +5261,6 @@ int main(void) {
                 int w = vita2d_font_text_width(font_for(21), 21, label);
                 text(251 - w / 2, 483 - (int)(rise * 0.85f), faded(on_play && tex_play_sel ? RGBA8(20, 22, 28, 255) : WHITE, info_in), 21, label);
             }
-        } else if (tab == TAB_FAVORITES) {
-            centred_text(260, WHITE, 28, tr("You haven't added favorites yet"));
-            centred_text(305, GREY, 20, tr("Press Triangle on a game to add it. R goes back to your games."));
         } else {
             centred_text(280, WHITE, 24, tr("No games found"));
         }
@@ -4885,6 +5272,10 @@ int main(void) {
             draw_repair_pop();
         if (popped && update_pop)
             draw_update_pop();
+        if (update_open)
+            draw_update();
+        else if (plugin_ask)
+            draw_plugins();
         if (menu_open)
             draw_menu(&games[menu_game], menu_row);
         draw_opening(launch_in, launch_game, 0);

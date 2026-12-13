@@ -28,6 +28,9 @@ static int cover_version;       // 0: none, or an older one
 #define DISABLE_PATH   "ux0:/data/VitaAutoLauncher/disabled"
 #define BOOT_NOTE_DIR  "ux0:/data/VitaAutoLauncher/boot"
 #define RETURN_PATH    "ux0:/data/VitaAutoLauncher/return"
+#define REOPEN_PATH    "ux0:/data/VitaAutoLauncher/reopen"    // PS5ita has updated itself
+#define REOPEN_POLLS   18        // checks without it running before it is asked for (1.8 s)
+#define REOPEN_TRIES   3
 #define NO_COVER_PATH  "ux0:/data/VitaAutoLauncher/nocover"
 #define LAUNCHED_PATH  "ux0:/data/VitaAutoLauncher/launched"
 #define PLAYED_PATH    "ux0:/data/VitaAutoLauncher/played.txt"
@@ -254,6 +257,35 @@ static int launch_titleid(const char *titleid) {
         sceKernelDelayThread(100000);
     }
     return 0;
+}
+
+// PS5ita can't restart itself (it is a system app), so after updating it leaves a note and
+// closes: once it has gone, it is opened again, behind its logo. A request made while it is
+// still closing is lost, so it waits, and asks again if nothing came.
+static void reopen_updated(void) {
+    static int gone = 0, tries = 0;
+    SceIoStat st;
+    if (sceIoGetstat(REOPEN_PATH, &st) < 0) {
+        gone = tries = 0;
+        return;
+    }
+    int running = scan_app_name("PS5ITA001");
+    if (running != 0) {
+        gone = 0;                   // not closed yet, or the list couldn't be read
+        if (running == 1 && tries)
+            sceIoRemove(REOPEN_PATH);
+        return;
+    }
+    if (++gone < REOPEN_POLLS)
+        return;
+    gone = 0;
+    if (tries++ >= REOPEN_TRIES) {
+        sceIoRemove(REOPEN_PATH);
+        valCoverHide();             // give up: show what there is
+        return;
+    }
+    valCoverBoot(5000);
+    launch_titleid("PS5ITA001");
 }
 
 static int maybe_redirect(void) {
@@ -781,6 +813,7 @@ static int launcher_thread(SceSize args, void *argp) {
     cover_version = valCoverSetShell();
     install_close_hooks();
     sceIoRemove(RETURN_PATH);       // a leftover from before the reboot
+    sceIoRemove(REOPEN_PATH);
     sceIoRemove(LAUNCHED_PATH);
     State state = STATE_INIT;
     SceInt32 appId = 0;
@@ -794,6 +827,7 @@ static int launcher_thread(SceSize args, void *argp) {
             start_ps();
             ps_twice();
             menu_answer();
+            reopen_updated();
         }
 
         if (state == STATE_INIT) {

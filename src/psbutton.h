@@ -60,12 +60,17 @@ static int ps_thread(SceSize args, void *argp) {
     return 0;
 }
 
+// The version of the plugin that is loaded, once asked (which is not the installed one
+// until the Vita has restarted).
+static int plugin_version;
+
 // Does nothing without a new enough plugin: the button then works as it always has.
 static void ps_button_start(void) {
     if (ps_running || !cover_installed())
         return;
     int version = valCoverShow(0);          // only to ask how new it is
     valCoverHide();
+    plugin_version = version;
     if (version < 4)
         return;
     sceShellUtilInitEvents(0);

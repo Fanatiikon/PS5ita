@@ -11,7 +11,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -Wall -O3 -std=gnu99")
 # Leave room after the code segment: vita-elf-create appends data there and fails if the next one is too close.
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--section-start=.init_array=0x81800000 -Wl,--wrap=inet_pton,--wrap=sceKernelCreateThread,--wrap=vita2d_start_drawing,--wrap=vita2d_swap_buffers")
 
-add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c src/vpk.c src/sysapp.c
+add_executable(PS5ita src/main.c src/artwork.c src/i18n.c src/notif.c src/release.c src/vpk.c src/pspiso.c src/sysapp.c
   src/val_setup.c src/val_files.S src/taiconfig.c)
 # where val_files.S finds Vita Auto Launcher
 set_source_files_properties(src/val_files.S PROPERTIES COMPILE_FLAGS "-Wa,-I${CMAKE_SOURCE_DIR}/val/app")
@@ -55,7 +55,7 @@ foreach(f ${SHIMMER_FILES})
 endforeach()
 
 vita_create_vpk(PS5ita.vpk PS5ITA001 eboot.bin
-  VERSION "02.22"
+  VERSION "02.30"
   NAME "PS5ita"
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
